@@ -20,11 +20,8 @@ func TestBandwidthProxyBindingsStayOnTheirLocalPanel(t *testing.T) {
 	}
 	foreign := model.Inbound{Port: 4062, Protocol: model.HTTP, Settings: settings}
 	push := &InboundService{FromNodeSync: true}
-	if _, _, err := push.AddInbound(&foreign); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(foreign.Settings, "bandwidthClientId") || !strings.Contains(foreign.Settings, `"user":"proxy-user"`) {
-		t.Fatal("incoming node add forwarded a foreign ID or lost proxy credentials")
+	if _, _, err := push.AddInbound(&foreign); err == nil || !strings.Contains(err.Error(), "cannot be pushed to a node") {
+		t.Fatalf("node push added a panel-local protocol: %v", err)
 	}
 	update := local
 	update.Settings = `{"accounts":[{"user":"proxy-user","pass":"replacement"}]}`

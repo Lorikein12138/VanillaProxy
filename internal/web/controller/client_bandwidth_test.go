@@ -34,7 +34,7 @@ func TestClientBandwidthAPI(t *testing.T) {
 	previous := global.GetWebServer()
 	global.SetWebServer(bandwidthTestWebServer{scheduler: cron.New()})
 	t.Cleanup(func() { global.SetWebServer(previous) })
-	NewAPIController(router.Group("/base"))
+	NewAPIController(router.Group("/base"), router)
 	db := database.GetDB()
 	client := model.ClientRecord{Email: "limited@example.test"}
 	upstream := model.Node{Name: "upstream", Guid: "upstream-guid"}

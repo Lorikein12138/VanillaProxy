@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"gorm.io/gorm"
 )
 
 func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
@@ -146,6 +148,17 @@ func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
 	node := model.Node{Name: "physical", Scheme: "https", Address: "127.0.0.1", Port: port, BasePath: "/",
 		ApiToken: "test-token", Guid: peerGUID, Enable: true, AllowPrivateAddress: true, TlsVerifyMode: "pin", PinnedCertSha256: hex.EncodeToString(pin[:])}
 	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	// The node already hosts this VLESS record. Upstream v3.12.0 refuses a node
+	// claim against a pre-existing account detached from every known inbound.
+	mirror := *rows[2].Inbound
+	mirror.Id = 0
+	mirror.NodeID = &node.Id
+	if err := db.Create(&mirror).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ClientInbound{ClientId: hubOwnerID, InboundId: mirror.Id}).Error; err != nil {
 		t.Fatal(err)
 	}
 	fetch := func(node *model.Node) *runtime.TrafficSnapshot {
@@ -968,5 +981,287 @@ func TestBandwidthInventoryUsesEffectiveCredentialsOfEachEnabledInbound(t *testi
 	keys, err := clientBandwidthNodes(db, client.Id)
 	if _, local := keys["local"]; err != nil || !local {
 		t.Fatalf("disabling must retain associated nodes for cap editing: %v (%v)", keys, err)
+	}
+}
+
+func TestCreateClientBandwidthPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		policy       *bandwidthruntime.ClientBandwidthPolicy
+		rejectInsert bool
+		wantError    string
+	}{
+		{name: "legacy"},
+		{name: "valid", policy: &bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 8_000_000, NodeBitsPerSecond: map[string]int64{"local": 3_000_000}}},
+		{name: "unselected node", policy: &bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 8_000_000, NodeBitsPerSecond: map[string]int64{"node:99": 3_000_000}}, wantError: "not selected"},
+		{name: "invalid limit", policy: &bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 2_000_000, NodeBitsPerSecond: map[string]int64{"local": 3_000_000}}, wantError: "invalid client bandwidth"},
+		{name: "failed policy write rolls back creation", policy: &bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 8_000_000, NodeBitsPerSecond: map[string]int64{}}, rejectInsert: true, wantError: "policy write refused"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setupBulkDB(t)
+			db := database.GetDB()
+			first := mkInbound(t, 19001, model.VLESS, `{"clients": []}`)
+			second := mkInbound(t, 19002, model.VMESS, `{"clients": []}`)
+			if test.rejectInsert {
+				if err := db.Exec("CREATE TRIGGER reject_bandwidth BEFORE INSERT ON client_bandwidth BEGIN SELECT RAISE(ABORT, 'policy write refused'); END").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			const email = "new@example.test"
+			svc := &ClientService{}
+			_, err := svc.Create(&InboundService{}, &ClientCreatePayload{
+				Client:     model.Client{Email: email, Enable: true},
+				InboundIds: []int{first.Id, second.Id}, Bandwidth: test.policy,
+			})
+			var links int64
+			if countErr := db.Model(&model.ClientInbound{}).Count(&links).Error; countErr != nil {
+				t.Fatal(countErr)
+			}
+			var row model.ClientRecord
+			lookup := db.Where("email = ?", email).First(&row).Error
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) || lookup == nil || links != 0 {
+					t.Fatalf("create err=%v, client lookup=%v, links=%d", err, lookup, links)
+				}
+				return
+			}
+			if err != nil || lookup != nil || links != 2 {
+				t.Fatalf("create err=%v, client lookup=%v, links=%d", err, lookup, links)
+			}
+			var count int64
+			if err := db.Model(&model.ClientBandwidth{}).Where("client_id = ?", row.Id).Count(&count).Error; err != nil {
+				t.Fatal(err)
+			}
+			if test.policy == nil {
+				if count != 0 {
+					t.Fatalf("legacy create wrote %d policy rows", count)
+				}
+				return
+			}
+			policy, err := readClientBandwidth(db, row.Id)
+			if count != 1 || err != nil || policy.TotalBitsPerSecond != test.policy.TotalBitsPerSecond || !maps.Equal(policy.NodeBitsPerSecond, test.policy.NodeBitsPerSecond) {
+				t.Fatalf("initial policy = %+v, err=%v, rows=%d", policy, err, count)
+			}
+		})
+	}
+}
+
+func TestWireGuardBandwidthInventoryBindsAllEnabledDevices(t *testing.T) {
+	const email = "multi@example.test"
+	const protocol = "wireguard"
+	newKey := func(octet byte) string {
+		key := make([]byte, 32)
+		key[0] = octet
+		return base64.StdEncoding.EncodeToString(key)
+	}
+	primary, secondary, disabled := newKey(1), newKey(2), newKey(3)
+	attachments := map[string]bandwidthruntime.BandwidthAttachment{}
+	row := bandwidthInventoryRow{Email: email, InboundNode: bandwidthInboundNode{Protocol: model.WireGuard}}
+	row.addBandwidthAttachment(attachments, bandwidthInboundCredentials{publicKeys: map[string]model.Client{email: {
+		PublicKey: primary, WireguardDevices: []model.WireguardDevice{
+			{PublicKey: secondary, Enable: true}, {PublicKey: disabled, Enable: false},
+		},
+	}}})
+	attachment := attachments["local"]
+	if attachment.Unsupported || len(attachment.Bindings) != 2 {
+		t.Fatalf("WireGuard device bindings = %+v", attachment)
+	}
+	for i, key := range []string{primary, secondary} {
+		credential, err := bandwidthWireGuardCredential(key, "")
+		want := bandwidthexchange.CredentialFingerprint(protocol, credential)
+		if binding := attachment.Bindings[i]; err != nil || binding.Protocol != protocol || binding.Fingerprint != want {
+			t.Fatalf("device %d binding = %+v, want %s, err=%v", i, binding, want, err)
+		}
+	}
+}
+
+func TestClientCreatePayloadBandwidth(t *testing.T) {
+	var payload ClientCreatePayload
+	valid := `{"client":{"email":"new@example.test"},"inboundIds":[7],"bandwidth":{"totalBitsPerSecond":8000000,"nodeBitsPerSecond":{"local":3000000}}}`
+	if err := json.Unmarshal([]byte(valid), &payload); err != nil || !payload.Client.Enable || payload.Bandwidth == nil || payload.Bandwidth.NodeBitsPerSecond["local"] != 3_000_000 {
+		t.Fatalf("create payload = %+v, %v", payload, err)
+	}
+	wire, err := json.Marshal(payload)
+	if err != nil || !strings.Contains(string(wire), `"totalBitsPerSecond":8000000`) {
+		t.Fatalf("initial bandwidth was lost in JSON round trip: %s, %v", wire, err)
+	}
+	for _, malformed := range []string{`null`, `{}`, `{"totalBitsPerSecond":1.5,"nodeBitsPerSecond":{}}`, `{"totalBitsPerSecond":8,"nodeBitsPerSecond":{"local":null}}`} {
+		wire := `{"client":{"email":"new@example.test"},"inboundIds":[7],"bandwidth":` + malformed + `}`
+		if err := json.Unmarshal([]byte(wire), &payload); err == nil {
+			t.Fatalf("invalid initial bandwidth accepted: %s", malformed)
+		}
+	}
+}
+
+func TestPrepareCreateBandwidthPolicyUsesActualNode(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	node := model.Node{Name: "physical", Guid: "physical-guid"}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	first := mkInbound(t, 19001, model.VLESS, `{"clients":[]}`)
+	second := mkInbound(t, 19002, model.VMESS, `{"clients":[]}`)
+	for _, inbound := range []*model.Inbound{first, second} {
+		if err := db.Model(inbound).Updates(map[string]any{"node_id": node.Id, "origin_node_guid": node.Guid}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := model.Client{Email: "new@example.test", SubID: "stable-subscription"}
+	key := synthNodeGuid(node.Id)
+	policy := &bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 9_000_000, NodeBitsPerSecond: map[string]int64{key: 3_000_000}}
+	initial, err := prepareClientBandwidthCreation(db, client, []int{first.Id, second.Id}, policy)
+	if err != nil || initial.nodes[first.Id] != key || initial.nodes[second.Id] != key {
+		t.Fatalf("canonical node %s not found for both associated inbounds: %+v, %v", key, initial, err)
+	}
+	policy.NodeBitsPerSecond = map[string]int64{"local": 3_000_000}
+	if _, err := prepareClientBandwidthCreation(db, client, []int{first.Id, second.Id}, policy); err == nil {
+		t.Fatal("a node cap for an unrelated local panel was accepted")
+	}
+}
+
+func TestCreateClientBandwidthRetryAfterPartialSuccess(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	first := mkInbound(t, 19101, model.VLESS, `{"clients":[]}`)
+	second := mkInbound(t, 19102, model.VMESS, `{"clients":[]}`)
+	third := mkInbound(t, 19103, model.VLESS, `{"clients":[]}`)
+	if err := db.Exec(fmt.Sprintf(`CREATE TRIGGER reject_second_link BEFORE INSERT ON client_inbounds WHEN NEW.inbound_id = %d BEGIN SELECT RAISE(ABORT, 'second link refused'); END`, second.Id)).Error; err != nil {
+		t.Fatal(err)
+	}
+	client := model.Client{Email: "retry@example.test", SubID: "stable-subscription", ID: "11111111-2222-4333-8444-555555555555", Enable: true}
+	original := bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 100_000_000, NodeBitsPerSecond: map[string]int64{"local": 0}}
+	payload := ClientCreatePayload{Client: client, InboundIds: []int{first.Id, second.Id}, Bandwidth: &original}
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	if _, err := svc.Create(inboundSvc, &payload); err == nil || !strings.Contains(err.Error(), "second link refused") {
+		t.Fatalf("partial create: %v", err)
+	}
+	row, err := svc.GetRecordByEmail(db, client.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertInbounds := func(wants ...int) {
+		t.Helper()
+		got, err := svc.GetInboundIdsForRecord(row.Id)
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, wants) {
+			t.Fatalf("inbounds = %v, want %v, err %v", got, wants, err)
+		}
+	}
+	assertPolicy := func(want bandwidthruntime.ClientBandwidthPolicy) {
+		t.Helper()
+		got, err := readClientBandwidth(db, row.Id)
+		if err != nil || got.TotalBitsPerSecond != want.TotalBitsPerSecond || !maps.Equal(got.NodeBitsPerSecond, want.NodeBitsPerSecond) {
+			t.Fatalf("stored policy = %+v, want %+v, err %v", got, want, err)
+		}
+	}
+	assertInbounds(first.Id)
+	assertPolicy(original)
+	if err := db.Exec("DROP TRIGGER reject_second_link").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, changed := range []bandwidthruntime.ClientBandwidthPolicy{
+		{TotalBitsPerSecond: 90_000_000, NodeBitsPerSecond: map[string]int64{"local": 0}},
+		{TotalBitsPerSecond: 100_000_000, NodeBitsPerSecond: map[string]int64{}},
+		{NodeBitsPerSecond: map[string]int64{}},
+	} {
+		retry := payload
+		retry.Bandwidth = &changed
+		if _, err := svc.Create(inboundSvc, &retry); !errors.Is(err, errInitialClientBandwidthConflict) {
+			t.Fatalf("different retry policy %+v was not rejected: %v", changed, err)
+		}
+		assertInbounds(first.Id)
+		assertPolicy(original)
+	}
+	if _, err := svc.Create(inboundSvc, &payload); err != nil {
+		t.Fatalf("equal retry: %v", err)
+	}
+	assertInbounds(first.Id, second.Id)
+	assertPolicy(original)
+	if _, err := svc.Create(inboundSvc, &payload); err != nil {
+		t.Fatalf("equal no-op retry: %v", err)
+	}
+	prepared, err := prepareClientBandwidthCreation(db, client, []int{first.Id, third.Id}, &original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 80_000_000, NodeBitsPerSecond: map[string]int64{}}
+	if _, err := (ClientBandwidthService{}).Save(t.Context(), nil, client.Email, edited); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an edit committed after the retry precheck. Both the no-op and
+	// prospective new link must inspect the now-current policy in the writer.
+	for _, inbound := range []*model.Inbound{first, third} {
+		add := &model.Inbound{Id: inbound.Id, Settings: clientsSettings(t, []model.Client{client})}
+		if _, err := svc.addInboundClient(inboundSvc, add, prepared); !errors.Is(err, errInitialClientBandwidthConflict) {
+			t.Fatalf("stale prepared retry on inbound %d: %v", inbound.Id, err)
+		}
+	}
+	assertInbounds(first.Id, second.Id)
+	assertPolicy(edited)
+	legacy := payload
+	legacy.Bandwidth = nil
+	if _, err := svc.Create(inboundSvc, &legacy); err != nil {
+		t.Fatalf("legacy retry: %v", err)
+	}
+	assertPolicy(edited)
+}
+
+func TestConcurrentClientBandwidthCreationsKeepWinningPolicy(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	first := mkInbound(t, 19201, model.VLESS, `{"clients":[]}`)
+	second := mkInbound(t, 19202, model.VMESS, `{"clients":[]}`)
+	client := model.Client{Email: "concurrent@example.test", SubID: "stable-subscription", ID: "11111111-2222-4333-8444-555555555555", Enable: true}
+	inbounds := []*model.Inbound{first, second}
+	prepared := make([]*clientBandwidthCreation, 2)
+	for i := range prepared {
+		policy := bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: int64(i+1) * 10_000_000, NodeBitsPerSecond: map[string]int64{}}
+		var err error
+		prepared[i], err = prepareClientBandwidthCreation(db, client, []int{inbounds[i].Id}, &policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	type result struct {
+		index int
+		err   error
+	}
+	start, results := make(chan struct{}), make(chan result, 2)
+	svc, inboundSvc := &ClientService{}, &InboundService{}
+	settings := clientsSettings(t, []model.Client{client})
+	for i := range inbounds {
+		go func() {
+			<-start
+			_, err := svc.addInboundClient(inboundSvc, &model.Inbound{Id: inbounds[i].Id, Settings: settings}, prepared[i])
+			results <- result{index: i, err: err}
+		}()
+	}
+	close(start)
+	win, lose := <-results, <-results
+	if win.err != nil {
+		win, lose = lose, win
+	}
+	if win.err != nil || !errors.Is(lose.err, errInitialClientBandwidthConflict) {
+		t.Fatalf("concurrent creates: %+v and %+v", win, lose)
+	}
+	// Simulate an inserter that checked before the other writer committed.
+	err := runSerializedTx(func(tx *gorm.DB) error {
+		return prepared[lose.index].persist(tx, inbounds[lose.index].Id, true)
+	})
+	if !errors.Is(err, errInitialClientBandwidthConflict) {
+		t.Fatalf("insert conflict failed to match the winner: %v", err)
+	}
+	row, err := svc.GetRecordByEmail(db, client.Email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := readClientBandwidth(db, row.Id)
+	if err != nil || policy.TotalBitsPerSecond != prepared[win.index].policy.TotalBitsPerSecond {
+		t.Fatalf("losing retry changed winning policy: %+v, %v", policy, err)
+	}
+	ids, err := svc.GetInboundIdsForRecord(row.Id)
+	if err != nil || !slices.Equal(ids, []int{inbounds[win.index].Id}) {
+		t.Fatalf("losing retry committed the second inbound: %v, %v", ids, err)
 	}
 }

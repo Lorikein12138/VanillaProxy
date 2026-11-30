@@ -12,7 +12,7 @@ import (
 )
 
 // How long a client stays recoverable after a node merge concluded it is gone.
-// Any merge that sees it attached again inside this window clears the mark.
+// Attaching it again inside this window, by a merge or an admin, clears the mark.
 const syncOrphanReapGrace = 15 * time.Minute
 
 // A traffic row with no clients row behind it is drift the orphan sweep will
@@ -25,49 +25,59 @@ func clientRecordExists(tx *gorm.DB, email string) bool {
 	return n > 0
 }
 
-func markSyncOrphan(tx *gorm.DB, email string, nowMs int64) error {
+func markSyncOrphan(tx *gorm.DB, email string, nodeID int, nowMs int64) error {
 	if email == "" {
 		return nil
 	}
 	return tx.Model(&model.ClientRecord{}).
 		Where("email = ? AND sync_orphaned_at = 0", email).
-		Update("sync_orphaned_at", nowMs).Error
+		Updates(map[string]any{"sync_orphaned_at": nowMs, "sync_orphaned_by": nodeID}).Error
 }
 
 // A client that is attached again is not orphaned, whatever an earlier merge
 // concluded — this is what makes a bad merge recoverable instead of fatal.
-func clearSyncOrphanMarks(tx *gorm.DB) error {
-	return tx.Model(&model.ClientRecord{}).
-		Where("sync_orphaned_at > 0 AND EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)").
-		Update("sync_orphaned_at", 0).Error
+func clearSyncOrphanMarks(tx *gorm.DB, ids []int) error {
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		scope := tx.Model(&model.ClientRecord{}).Where("id IN ?", batch)
+		if err := clearAttachedSyncOrphanMarks(scope); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// ReapSyncOrphans deletes the clients the node-snapshot sweep marked and no
-// later merge reclaimed. It is the only path that hard-deletes for that sweep.
+func clearAttachedSyncOrphanMarks(scope *gorm.DB) error {
+	return scope.Where("sync_orphaned_at > 0 AND EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)").
+		Updates(map[string]any{"sync_orphaned_at": 0, "sync_orphaned_by": 0}).Error
+}
+
+func reapableSyncOrphans(tx *gorm.DB, cutoff int64) *gorm.DB {
+	return tx.Model(&model.ClientRecord{}).
+		Where("sync_orphaned_at > 0 AND sync_orphaned_at <= ?", cutoff).
+		Where("NOT EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)")
+}
+
+// ReapSyncOrphans deletes the clients the node-snapshot sweep marked and nothing
+// attached again since. It is the only path that hard-deletes for that sweep.
 func (s *ClientService) ReapSyncOrphans() (int, error) {
 	db := database.GetDB()
 	cutoff := time.Now().Add(-syncOrphanReapGrace).UnixMilli()
 
-	var emails []string
-	if err := db.Model(&model.ClientRecord{}).
-		Where("sync_orphaned_at > 0 AND sync_orphaned_at <= ?", cutoff).
-		Where("NOT EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)").
-		Pluck("email", &emails).Error; err != nil {
+	// The maintenance pass also repairs attached marks from legacy databases and imports.
+	var ids []int
+	if err := db.Model(&model.ClientRecord{}).Where("sync_orphaned_at > 0").Pluck("id", &ids).Error; err != nil {
 		return 0, err
-	}
-	if len(emails) == 0 {
-		return 0, nil
 	}
 
 	reaped := 0
-	for _, batch := range chunkStrings(emails, sqlInChunk) {
+	for _, listed := range chunkInts(ids, sqlInChunk) {
 		var removed int
 		if err := runSerializedTx(func(tx *gorm.DB) error {
+			if err := clearSyncOrphanMarks(tx, listed); err != nil {
+				return err
+			}
 			var rows []model.ClientRecord
-			if err := tx.Select("id, email").
-				Where("email IN ? AND sync_orphaned_at > 0 AND sync_orphaned_at <= ?", batch, cutoff).
-				Where("NOT EXISTS (SELECT 1 FROM client_inbounds WHERE client_inbounds.client_id = clients.id)").
-				Find(&rows).Error; err != nil || len(rows) == 0 {
+			if err := reapableSyncOrphans(tx, cutoff).Where("id IN ?", listed).Select("id, email").Find(&rows).Error; err != nil || len(rows) == 0 {
 				return err
 			}
 			linked, err := bandwidthProxyLinkedClients(tx)

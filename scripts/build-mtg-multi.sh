@@ -2,8 +2,8 @@
 set -eu
 
 # Build the MTProto sidecar from an exact upstream tree with VanillaProxy's relay patch.
-version=1.16.1
-commit=a45ebefed80e16949426381ef53fb5f1c1e4958d
+version=1.17.0
+commit=07fde1aff870710fcc0fff517d47a1c92a58330e
 case "$1" in
     amd64 | arm64 | 386) GOARCH=$1 ;;
     armv6) GOARCH=arm; GOARM=6 ;;
@@ -40,7 +40,7 @@ cp "$project_dir/internal/bandwidthipc/ipc.go" internal/vanillabandwidthipc/ipc.
 cp "$project_dir/internal/xraybandwidthchild/launch/ready.go" internal/vanillalaunch/ready.go
 
 export CGO_ENABLED=0 GOOS=linux GOARCH GOARM
-export GOENV=off GOWORK=off GOTOOLCHAIN=go1.27.3
+export GOENV=off GOWORK=off GOTOOLCHAIN=go1.27.4
 export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
 export GOFLAGS= GOPRIVATE= GONOPROXY= GONOSUMDB= GOINSECURE=
 go build -trimpath -mod=readonly -buildvcs=false \
