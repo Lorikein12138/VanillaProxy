@@ -2,12 +2,67 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"strings"
+	"sync/atomic"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthruntime"
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/xtls/xray-core/proxy/vless"
 
 	"gorm.io/gorm"
 )
+
+var clientBandwidthAuthority atomic.Pointer[bandwidthruntime.PanelRuntime]
+
+// SetClientBandwidthAuthority makes the configured peers visible to client
+// writes on the master before their changes are sent to a remote core.
+func SetClientBandwidthAuthority(panel *bandwidthruntime.PanelRuntime) {
+	clientBandwidthAuthority.Store(panel)
+}
+
+func applyRequiredBandwidthVLESSFlow(inbound *model.Inbound, clients []model.Client, wire []any) error {
+	if inbound.Protocol != model.VLESS || !vlessDecryptionEnabled(inbound.Settings) {
+		return nil
+	}
+	managed := activeBandwidthNode.Load() != nil
+	if inbound.NodeID != nil {
+		panel := clientBandwidthAuthority.Load()
+		if panel == nil {
+			return nil
+		}
+		keys, err := bandwidthNodesForInbounds(database.GetDB(), []int{inbound.Id})
+		if err != nil {
+			return err
+		}
+		managed = panel.HasBandwidthPeer(keys[inbound.Id])
+	}
+	if !managed {
+		return nil
+	}
+	var stream bandwidthXrayStream
+	if inbound.DisableFlow || json.Unmarshal([]byte(inbound.StreamSettings), &stream) != nil ||
+		!strings.EqualFold(stream.Security, "reality") || !stream.rawTCPWithoutHeader() {
+		return fmt.Errorf("inbound %d: managed VLESS encryption requires Vision enabled with REALITY over raw TCP", inbound.Id)
+	}
+	if len(clients) != len(wire) {
+		return fmt.Errorf("inbound %d: invalid managed VLESS client list", inbound.Id)
+	}
+	for i := range clients {
+		if clients[i].Flow != "" && clients[i].Flow != vless.XRV {
+			return fmt.Errorf("inbound %d: managed VLESS encryption requires xtls-rprx-vision flow", inbound.Id)
+		}
+		client, ok := wire[i].(map[string]any)
+		if !ok || client == nil {
+			return fmt.Errorf("inbound %d: invalid managed VLESS client", inbound.Id)
+		}
+		clients[i].Flow = vless.XRV
+		client["flow"] = vless.XRV
+	}
+	return nil
+}
 
 // commitInboundClientSettings writes a client op's edit (base → ib.Settings) onto
 // the settings committed now: a traffic tick after the op's read must survive.

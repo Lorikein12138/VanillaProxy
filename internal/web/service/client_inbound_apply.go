@@ -507,6 +507,10 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 		interfaceClients = keptWire
 	}
 
+	if err := applyRequiredBandwidthVLESSFlow(oldInbound, clients, interfaceClients); err != nil {
+		return false, err
+	}
+
 	var selfEmails map[string]struct{}
 	if oldInbound.Protocol == model.WireGuard || oldInbound.Protocol == model.AmneziaWG {
 		selfEmails = make(map[string]struct{}, len(clients))
@@ -810,6 +814,9 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 		return false, err
 	}
 
+	if err := applyRequiredBandwidthVLESSFlow(oldInbound, clients, interfaceClients); err != nil {
+		return false, err
+	}
 	oldClients, err := inboundSvc.GetClients(oldInbound)
 	if err != nil {
 		return false, err

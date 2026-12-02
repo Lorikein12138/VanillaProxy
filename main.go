@@ -135,6 +135,8 @@ func runWebServer() error {
 	if err != nil {
 		return fmt.Errorf("start bandwidth runtime: %w", err)
 	}
+	service.SetClientBandwidthAuthority(bandwidthPanel)
+	defer service.SetClientBandwidthAuthority(nil)
 	defer func() {
 		if err := bandwidthPanel.Close(); err != nil {
 			logger.Error("Bandwidth runtime shutdown failed:", err)
