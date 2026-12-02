@@ -589,9 +589,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	// Re-read inside the serialized writer: a client added while this snapshot
 	// was in flight marks the node dirty after the caller sampled the flag.
 	dirty = dirty || nodeRow.ConfigDirty
-	// Adoption, record sync and sweeps still run on a just-pushed tick; only the
-	// client lifecycle merge waits for a snapshot that reflects the push.
-	lifecycleFrozen := dirty || justPushed
+	// A snapshot taken in the push tick may still contain the pre-push
+	// configuration. Count its traffic without adopting stale settings or links.
+	snapshotFrozen := dirty || justPushed
 	nodeRow.Id = nodeID
 	unmanagedTag := unmanagedTagPredicate(&nodeRow)
 	selfKey := effectiveNodeKey(&model.Node{Id: nodeID, Guid: nodeRow.Guid})
@@ -608,7 +608,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		return false, err
 	}
 	cached := s.snapshotMerges[nodeID]
-	skipStructure := !dirty && !justPushed && masterRevision != "" && cached != nil && cached.db == db && cached.revision == masterRevision
+	skipStructure := !snapshotFrozen && masterRevision != "" && cached != nil && cached.db == db && cached.revision == masterRevision
 	var central []model.Inbound
 	var cachedAliases map[string]*model.Inbound
 	if skipStructure {
@@ -909,7 +909,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				continue
 			}
 			if !ok {
-				if dirty {
+				if snapshotFrozen {
 					continue
 				}
 				// Try snap.Tag first; on collision fall back to the n<id>-
@@ -1012,9 +1012,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				adoptedSettings = deduped
 			}
 			updates := map[string]any{}
-			if !dirty && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings) {
+			if !snapshotFrozen && snapshotDropsEveryHubClient(tx, c.Id, adoptedSettings) {
 				degradedInbounds[c.Id] = c.Tag
-			} else if !dirty {
+			} else if !snapshotFrozen {
 				pendingAdopts[c.Id] = pendingAdopt{wireSettings: adoptedSettings, config: nodeInboundConfigUpdates(c, snapIb)}
 			}
 			if (snapIb.Up != c.Up || snapIb.Down != c.Down) && (!inGrace || snapIb.Up+snapIb.Down <= c.Up+c.Down) {
@@ -1067,7 +1067,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 		}
 
 		for _, c := range central {
-			if dirty {
+			if snapshotFrozen {
 				continue
 			}
 			// A node inbound created disabled is never delivered, so its absence from the snapshot
@@ -1218,7 +1218,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			// pre-reset counters: only usage may move for this client.
 			_, owed := owedResets[cs.Email]
 			_, onlyUsage := usageOnly[strings.ToLower(cs.Email)]
-			clientFrozen := lifecycleFrozen || owed || onlyUsage
+			clientFrozen := snapshotFrozen || owed || onlyUsage
 
 			base, seen := nodeBaselines[cs.Email]
 			var deltaUp, deltaDown int64
@@ -1234,7 +1234,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			counterDipped := dippedWhileFrozen[cs.Email] || (seen && (canon.Up < base.Up || canon.Down < base.Down))
 
 			if _, rowExists := statByEmail[cs.Email]; !rowExists {
-				if dirty {
+				if snapshotFrozen {
 					continue
 				}
 				_, isNewInbound := newInboundIDs[c.Id]
@@ -1389,7 +1389,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			continue
 		}
 		for k, existing := range centralCS {
-			if dirty {
+			if snapshotFrozen {
 				continue
 			}
 			if k.inboundID != c.Id {
@@ -1445,7 +1445,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			if !ok {
 				continue
 			}
-			if dirty {
+			if snapshotFrozen {
 				continue
 			}
 			var oldEmailsRows []string
@@ -1626,7 +1626,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			}
 		}
 	}
-	if err := reconcileRemoteBandwidthProxyBindings(tx, nodeID, snap, matchedProxyInbounds, lifecycleFrozen, selfKey); err != nil {
+	if err := reconcileRemoteBandwidthProxyBindings(tx, nodeID, snap, matchedProxyInbounds, snapshotFrozen, selfKey); err != nil {
 		return false, err
 	}
 	if err := tx.Commit().Error; err != nil {
@@ -1641,7 +1641,7 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 	// Filtered memberships omit refused usage-only clients, so these claims
 	// must be validated again on each tick even when the catalog is unchanged.
 	cacheableClaims := len(claims.refused) == 0 && len(claims.shared) == 0 && len(claims.storedSubID) == 0
-	if cacheableClaims && masterRevision != "" && !dirty && !justPushed && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
+	if cacheableClaims && masterRevision != "" && !snapshotFrozen && !structuralChange && len(degradedInbounds) == 0 && len(adoptedInbounds) == 0 && len(syncFailedInbounds) == 0 {
 		after, _, err := masterSnapshotRevision(db, nodeID, snap, &nodeRow, selfKey)
 		if err == nil && after == masterRevision {
 			attached := make(map[int]map[string]struct{}, len(snap.Inbounds))

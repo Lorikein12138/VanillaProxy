@@ -9,6 +9,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 // While a node is config-dirty (a local edit committed before it could be
@@ -65,6 +66,76 @@ func TestSetRemoteTraffic_DirtyPreservesConfig(t *testing.T) {
 	}
 	if got.Up != 500 || got.Down != 700 {
 		t.Fatalf("traffic counters not applied while dirty: up=%d down=%d", got.Up, got.Down)
+	}
+}
+
+func TestSetRemoteTraffic_JustPushedPreservesClientFlowAndCountsUsage(t *testing.T) {
+	for _, revision := range []string{"", "revision-1"} {
+		name := "legacy"
+		if revision != "" {
+			name = "revisioned"
+		}
+		t.Run(name, func(t *testing.T) {
+			setupConflictDB(t)
+			db := database.GetDB()
+			node := &model.Node{Name: "snapshot-flow", Address: "127.0.0.1", Port: 2096, Enable: true, Status: "online"}
+			if err := db.Create(node).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			const vision = "xtls-rprx-vision"
+			client := model.Client{Email: "snapshot-flow@example.com", Enable: true, Flow: vision}
+			inbound := &model.Inbound{UserId: 1, NodeID: &node.Id, Tag: "in-443-tcp", Port: 443,
+				Enable: true, Protocol: model.VLESS, Settings: clientsSettings(t, []model.Client{client}),
+				StreamSettings: `{"network":"tcp","security":"reality"}`}
+			if err := db.Create(inbound).Error; err != nil {
+				t.Fatal(err)
+			}
+			cs := &ClientService{}
+			svc := &InboundService{}
+			if err := cs.SyncInbound(nil, inbound.Id, []model.Client{client}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&xray.ClientTraffic{InboundId: inbound.Id, Email: client.Email, Enable: true}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&model.NodeClientTraffic{NodeId: node.Id, Email: client.Email, Up: 20, Down: 30}).Error; err != nil {
+				t.Fatal(err)
+			}
+			pull := func(justPushed bool, up, down int64) {
+				t.Helper()
+				stale := client
+				stale.Flow = ""
+				remote := *inbound
+				remote.Settings = clientsSettings(t, []model.Client{stale})
+				remote.ClientStats = []xray.ClientTraffic{{Email: client.Email, Enable: true, Up: up, Down: down}}
+				snap := &runtime.TrafficSnapshot{StructuralRevision: revision, Inbounds: []*model.Inbound{&remote}}
+				if _, err := svc.SetRemoteTraffic(node.Id, snap, false, justPushed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertFlow := func(want string) {
+				t.Helper()
+				row, err := svc.GetInbound(inbound.Id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wire, err := svc.GetClients(row)
+				if err != nil || len(wire) != 1 || wire[0].Flow != want {
+					t.Fatalf("settings did not retain flow %q: %v", want, err)
+				}
+				linked, err := cs.ListForInbound(nil, inbound.Id)
+				if err != nil || len(linked) != 1 || linked[0].Flow != want {
+					t.Fatalf("client link did not retain flow %q: %v", want, err)
+				}
+			}
+			pull(true, 40, 60)
+			assertFlow(vision)
+			assertUpDown(t, readTraffic(t, db, client.Email), 20, 30, "push tick")
+			pull(false, 41, 62)
+			assertFlow("")
+			assertUpDown(t, readTraffic(t, db, client.Email), 21, 32, "next tick")
+		})
 	}
 }
 

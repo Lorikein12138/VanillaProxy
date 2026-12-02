@@ -100,6 +100,16 @@ func (cfg *PanelConfig) resolveLimits(ctx context.Context, nodeID, generation, c
 	return limits, true
 }
 
+// HasBandwidthPeer reports whether the physical panel node is configured for
+// bandwidth enforcement, independently of its current connection or clients.
+func (panel *PanelRuntime) HasBandwidthPeer(nodeKey string) bool {
+	if panel == nil || panel.policyConfig == nil {
+		return false
+	}
+	_, configured := panel.policyConfig.panelPeers[nodeKey]
+	return configured
+}
+
 // ClientBandwidthAvailable reports whether each associated physical node has
 // a startup binding that can enforce the database policy for this client.
 func (panel *PanelRuntime) ClientBandwidthAvailable(clientID int, email string, nodeKeys map[string]struct{}) bool {
