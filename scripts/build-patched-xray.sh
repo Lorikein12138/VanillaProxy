@@ -19,7 +19,7 @@ for arg do
 done
 
 module=github.com/xtls/xray-core
-version=v1.260327.1-0.20261021115930-1b1647cd9ddf
+version=v1.260327.1-0.20261109052709-676eaf66f8f0
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 [ -f "$project_dir/patches/xray-core-hysteria-udp.patch" ] || fail 'required Hysteria UDP patch is missing'
 temp_root=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)

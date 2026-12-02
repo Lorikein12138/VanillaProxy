@@ -340,13 +340,13 @@ func TestBandwidthManagedIdleFollowsDesiredInbounds(t *testing.T) {
 	node := &managedBandwidthNode{}
 	restore := activeBandwidthNode.Swap(node)
 	manual := isManuallyStopped.Swap(false)
-	restart := isNeedXrayRestart.Swap(false)
+	restart := pendingXrayRestart.Swap(nil)
 	reconcile := isNeedXrayReconcile.Swap(false)
 	previousProcess, _ := xrayState.snapshot()
 	t.Cleanup(func() {
 		activeBandwidthNode.Store(restore)
 		isManuallyStopped.Store(manual)
-		isNeedXrayRestart.Store(restart)
+		pendingXrayRestart.Store(restart)
 		isNeedXrayReconcile.Store(reconcile)
 		xrayState.replace(previousProcess)
 	})
@@ -478,9 +478,7 @@ func waitForQueuedBandwidthWrite(t *testing.T, want int, result <-chan error) {
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {
-		twMu.Lock()
-		count := len(twQueue)
-		twMu.Unlock()
+		count := trafficWriterQueueLen()
 		if count == want {
 			return
 		}

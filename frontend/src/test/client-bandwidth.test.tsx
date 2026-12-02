@@ -57,8 +57,75 @@ function editRate(field: HTMLElement, value: string) {
   fireEvent.blur(field);
 }
 
+function renderCreate() {
+  const save = vi.fn().mockResolvedValue({ success: true });
+  const close = vi.fn();
+  renderWithProviders(
+    <ClientFormModal
+      open
+      mode="add"
+      client={null}
+      inbounds={[
+        { id: 1, protocol: 'vless', enable: true, bandwidthNodeKey: 'node:10' },
+        { id: 2, protocol: 'vmess', enable: true, bandwidthNodeKey: 'node:10' },
+      ]}
+      save={save}
+      onOpenChange={close}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: client.email } });
+  fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+  return { save, close };
+}
 describe('client bandwidth policy', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it('sends the new client and its bandwidth policy in a single save', async () => {
+    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(false));
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
+    const { save, close } = renderCreate();
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    editRate(screen.getByRole('spinbutton', { name: 'Total bandwidth cap' }), '8');
+    editRate(screen.getByRole('spinbutton', { name: 'CN2GIA' }), '3');
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inboundIds: [1, 2],
+        bandwidth: { totalBitsPerSecond: 8_000_000, nodeBitsPerSecond: { 'node:10': 3_000_000 } },
+      }),
+      expect.objectContaining({ email: client.email, isEdit: false }),
+    );
+    expect(get.mock.calls.some(([path]) => path.endsWith('/bandwidth'))).toBe(false);
+    expect(post.mock.calls.some(([path]) => path.endsWith('/bandwidth'))).toBe(false);
+  });
+
+  it('sends an explicit default when a retry clears the initial cap', async () => {
+    const { save, close } = renderCreate();
+    save.mockResolvedValue({ success: false });
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    const total = screen.getByRole('spinbutton', { name: 'Total bandwidth cap' });
+    editRate(total, '100');
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0]).toHaveProperty('bandwidth.totalBitsPerSecond', 100_000_000);
+    expect(close).not.toHaveBeenCalled();
+    editRate(total, '0');
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1][0]).toHaveProperty('bandwidth', {
+      totalBitsPerSecond: 0,
+      nodeBitsPerSecond: {},
+    });
+  });
+
+  it('omits the untouched default policy during creation', async () => {
+    const { save, close } = renderCreate();
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(save.mock.calls[0][0]).not.toHaveProperty('bandwidth');
+  });
 
   it('saves the local cap for a client linked only through a proxy account', async () => {
     const mapped = { ...policy, accountNodeKeys: ['local'], nodeBitsPerSecond: {} };

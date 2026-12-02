@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 # $1 is Docker's TARGETARCH and $2 its TARGETVARIANT (v6/v7 on arm). The
-# platform names distinguish the Xray release archives and mtg build targets.
+# platform names distinguish the arm revisions used by the bundled binaries.
 case $1 in
     amd64 | "")
         PLATFORM="amd64"
@@ -26,13 +26,6 @@ case $1 in
         exit 1
         ;;
 esac
-case $PLATFORM in
-    amd64) XRAY_ZIP="64" ;;
-    arm64) XRAY_ZIP="arm64-v8a" ;;
-    armv7) XRAY_ZIP="arm32-v7a" ;;
-    armv6) XRAY_ZIP="arm32-v6" ;;
-    386) XRAY_ZIP="32" ;;
-esac
 # The panel looks binaries up by GOARCH; on arm Xray's is "arm32"
 # (internal/xray/process.go) and mtg's plain "arm", as install.sh renames them.
 case $PLATFORM in
@@ -47,11 +40,14 @@ case $PLATFORM in
 esac
 mkdir -p build/bin
 sh scripts/build-mtg-multi.sh "$PLATFORM" "build/bin/${MTG_BIN}"
+case $PLATFORM in
+    armv6) GOARCH=arm; GOARM=6 ;;
+    armv7) GOARCH=arm; GOARM=7 ;;
+    *) GOARCH=$PLATFORM; GOARM= ;;
+esac
+CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" GOARM="$GOARM" sh scripts/build-patched-xray.sh \
+    build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o "build/bin/$XRAY_BIN" github.com/xtls/xray-core/main
 cd build/bin
-curl -sfLRO "https://github.com/XTLS/Xray-core/releases/download/v26.10.21/Xray-linux-${XRAY_ZIP}.zip"
-unzip "Xray-linux-${XRAY_ZIP}.zip"
-rm -f "Xray-linux-${XRAY_ZIP}.zip" geoip.dat geosite.dat
-mv xray "${XRAY_BIN}"
 curl -sfLRO https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
 curl -sfLRO https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
 curl -sfLRo geoip_IR.dat https://github.com/chocolate4u/Iran-v2ray-rules/releases/latest/download/geoip.dat

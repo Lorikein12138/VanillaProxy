@@ -88,7 +88,7 @@ func validateSavedBandwidthInbound(inbound *model.Inbound) error {
 				}
 				inst.Peers = append(inst.Peers, amneziawg.Peer{
 					Email: client.Email, PublicKey: client.PublicKey, PresharedKey: client.PreSharedKey,
-					AllowedIPs: allowed, ForwardedPorts: client.ForwardedPorts,
+					AllowedIPs: allowed, ForwardedPorts: client.ForwardedPortsSpec(),
 				})
 			}
 			resolve := node.panel.AccountID
@@ -401,7 +401,7 @@ func (s *XrayService) restartBandwidthXray(node *managedBandwidthNode, config *x
 	}
 	node.xrayIdle.Store(false)
 	if current != nil && current.IsRunning() {
-		if !force && !isNeedXrayRestart.Load() && current.GetConfig().Equals(prepared) &&
+		if !force && pendingXrayRestart.Load() == nil && current.GetConfig().Equals(prepared) &&
 			equalBandwidthXrayBindings(node.xrayBindings, bindings) && reflect.DeepEqual(node.xrayRelays, relays) {
 			if len(unavailableTuicRepairs(prepared)) != 0 {
 				if err := publishTuicRelayReadiness(prepared); err != nil {
@@ -557,20 +557,24 @@ func (s *XrayService) ApplyBandwidthXrayPolicy(ctx context.Context, panel *bandw
 	if isManuallyStopped.Load() {
 		return nil, errors.New("bandwidth Xray is manually stopped")
 	}
-	if node.xrayPolicyReady && !isNeedXrayRestart.Load() && !isNeedXrayReconcile.Load() && xrayState.heldBackReason() == "" &&
+	if node.xrayPolicyReady && pendingXrayRestart.Load() == nil && !isNeedXrayReconcile.Load() && xrayState.heldBackReason() == "" &&
 		bandwidthXrayPolicyLive(node) {
 		if accounts, liveErr := node.liveBandwidthPolicyAccounts(); liveErr == nil {
 			return accounts, nil
 		}
 	}
 	reconcileRequested := isNeedXrayReconcile.Swap(false)
-	restartRequested := s.IsNeedRestartAndSetFalse()
+	restartRequested := pendingXrayRestart.Swap(nil)
+	dropSessions := pendingXraySessionDrop.Swap(false)
 	defer func() {
 		if err != nil && reconcileRequested {
 			s.SetToNeedReconcile()
 		}
-		if err != nil && restartRequested {
-			s.SetToNeedRestart()
+		if err != nil && restartRequested != nil {
+			pendingXrayRestart.CompareAndSwap(nil, restartRequested)
+		}
+		if err != nil && dropSessions {
+			pendingXraySessionDrop.Store(true)
 		}
 	}()
 	automatic := bandwidthSidecarLookup(node)
@@ -582,7 +586,7 @@ func (s *XrayService) ApplyBandwidthXrayPolicy(ctx context.Context, panel *bandw
 	if err != nil {
 		return nil, err
 	}
-	if err := s.restartBandwidthXray(node, config, false, automatic, inventory); err != nil {
+	if err := s.restartBandwidthXray(node, config, restartRequested != nil || dropSessions, automatic, inventory); err != nil {
 		return nil, err
 	}
 	if !bandwidthXrayPolicyLive(node) {

@@ -15,6 +15,17 @@ import (
 
 // buildGeneratedXrayInbound projects panel settings and linked client rows into Xray's native configuration.
 func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.Inbound, bandwidthManaged bool) (*xray.InboundConfig, error) {
+	generated, _, err := s.buildGeneratedXrayInboundWithExcluded(tx, inbound, bandwidthManaged)
+	return generated, err
+}
+
+func (s *InboundService) buildGeneratedXrayInboundWithExcluded(tx *gorm.DB, inbound *model.Inbound, bandwidthManaged bool) (*xray.InboundConfig, int, error) {
+	if err := normalizeVlessFallbacks(inbound); err != nil {
+		return nil, 0, err
+	}
+	if err := validateVlessManagedFallbacks(tx, inbound); err != nil {
+		return nil, 0, err
+	}
 	settings := map[string]any{}
 	_ = json.Unmarshal([]byte(inbound.Settings), &settings)
 	flowAllowed := !inbound.DisableFlow &&
@@ -32,7 +43,7 @@ func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.I
 
 	dbClients, listErr := s.clientService.ListForInbound(tx, inbound.Id)
 	if listErr != nil {
-		return nil, listErr
+		return nil, 0, listErr
 	}
 
 	clientStats := inbound.ClientStats
@@ -43,10 +54,11 @@ func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.I
 
 	finalClients := make([]any, 0, len(dbClients))
 	var wgPeers []any
+	excluded := 0
 	for i := range dbClients {
 		c := dbClients[i]
 		if enable, exists := enableMap[c.Email]; exists && !enable {
-			logger.Infof("Remove Inbound User %s due to expiration or traffic limit", c.Email)
+			excluded++
 			continue
 		}
 		if !c.Enable {
@@ -102,6 +114,7 @@ func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.I
 				c.AllowedIPs = inboundClient.AllowedIPs
 				c.PreSharedKey = inboundClient.PreSharedKey
 				c.PublicKey = inboundClient.PublicKey
+				c.WireguardDevices = inboundClient.WireguardDevices
 				// #6731: a nil settings keepalive must not keep the other tunnel's value.
 				if inboundClient.KeepAlive == nil {
 					c.KeepAlive = nil
@@ -110,7 +123,7 @@ func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.I
 					c.KeepAlive = &keepalive
 				}
 			}
-			wgPeers = append(wgPeers, model.WireguardPeerFromClient(c))
+			wgPeers = append(wgPeers, model.WireguardPeersFromClient(c)...)
 			continue
 		}
 		finalClients = append(finalClients, entry)
@@ -139,6 +152,10 @@ func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.I
 		if mutated {
 			settings["clients"] = finalClients
 		}
+		// An unmanaged empty Shadowsocks-2022 listener must not authenticate the public server key alone.
+		if !bandwidthManaged && inbound.Protocol == model.Shadowsocks && xray.LockShadowsocks2022(settings) {
+			mutated = true
+		}
 	}
 
 	if bandwidthManaged {
@@ -160,7 +177,7 @@ func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.I
 	if inboundCanHostFallbacks(inbound) {
 		fallbacks, fbErr := s.fallbackService.BuildFallbacksJSON(tx, inbound.Id)
 		if fbErr != nil {
-			return nil, fbErr
+			return nil, 0, fbErr
 		}
 		if len(fallbacks) > 0 {
 			generic := make([]any, 0, len(fallbacks))
@@ -175,7 +192,7 @@ func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.I
 	if mutated {
 		modifiedSettings, err := json.MarshalIndent(settings, "", "  ")
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		inbound.Settings = string(modifiedSettings)
 	}
@@ -227,7 +244,7 @@ func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.I
 
 		newStream, err := json.MarshalIndent(stream, "", "  ")
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		inbound.StreamSettings = string(newStream)
 	}
@@ -245,8 +262,8 @@ func (s *InboundService) buildGeneratedXrayInbound(tx *gorm.DB, inbound *model.I
 			tx = database.GetDB()
 		}
 		if err := pinBandwidthProxyOwners(tx, generated); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
-	return generated, nil
+	return generated, excluded, nil
 }

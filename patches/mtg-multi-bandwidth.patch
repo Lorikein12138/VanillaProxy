@@ -1,5 +1,5 @@
 diff --git a/internal/cli/run.go b/internal/cli/run.go
-index 332a996f61300d5c6d249cf41a5aa428d332d8ab..2bc1fea1517997b8f75799c1b02a67da67b594d3 100644
+index 332a996f..2bc1fea1 100644
 --- a/internal/cli/run.go
 +++ b/internal/cli/run.go
 @@ -2,12 +2,16 @@ package cli
@@ -41,7 +41,7 @@ index 332a996f61300d5c6d249cf41a5aa428d332d8ab..2bc1fea1517997b8f75799c1b02a67da
 +	return runProxy(conf, version, r.ConfigPath, bandwidth, ready)
  }
 diff --git a/internal/cli/run_proxy.go b/internal/cli/run_proxy.go
-index dc4b6c1492de4d81a7bcef59881347bb82a8d36d..73ce6fa2d746c6b09836767e934c89ed3a576366 100644
+index 9328d81c..e7579f70 100644
 --- a/internal/cli/run_proxy.go
 +++ b/internal/cli/run_proxy.go
 @@ -2,6 +2,7 @@ package cli
@@ -75,9 +75,9 @@ index dc4b6c1492de4d81a7bcef59881347bb82a8d36d..73ce6fa2d746c6b09836767e934c89ed
  		EventStream:     eventStream,
 +		Bandwidth:       bandwidth,
  
- 		Secrets:                     conf.GetSecrets(),
- 		Concurrency:                 conf.GetConcurrency(mtglib.DefaultConcurrency),
-@@ -431,6 +434,16 @@ func runProxy(conf *config.Config, version, configPath string) error { //nolint:
+ 		Secrets:                       conf.GetSecrets(),
+ 		Concurrency:                   conf.GetConcurrency(mtglib.DefaultConcurrency),
+@@ -432,6 +435,16 @@ func runProxy(conf *config.Config, version, configPath string) error { //nolint:
  	ctx, cancel := context.WithCancel(utils.RootContext())
  	defer cancel()
  
@@ -95,7 +95,7 @@ index dc4b6c1492de4d81a7bcef59881347bb82a8d36d..73ce6fa2d746c6b09836767e934c89ed
  	// must not stay alive without accepting connections: stop and report the
  	// error, so a supervisor (systemd, docker) restarts it.
 diff --git a/internal/cli/simple_run.go b/internal/cli/simple_run.go
-index a99919a9dbe0364d57431d88a0e184a58dfd1472..d1c39cf535c5f7b6daebdd25b4eb32c84876efc3 100644
+index a99919a9..d1c39cf5 100644
 --- a/internal/cli/simple_run.go
 +++ b/internal/cli/simple_run.go
 @@ -109,5 +109,5 @@ func (s *SimpleRun) Run(cli *CLI, version string) error { //nolint: cyclop,funle
@@ -107,7 +107,7 @@ index a99919a9dbe0364d57431d88a0e184a58dfd1472..d1c39cf535c5f7b6daebdd25b4eb32c8
  }
 diff --git a/internal/cli/vanilla_bandwidth.go b/internal/cli/vanilla_bandwidth.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..bf596dd57bdbb142e2ae9eece6285a527b5dee93
+index 00000000..bf596dd5
 --- /dev/null
 +++ b/internal/cli/vanilla_bandwidth.go
 @@ -0,0 +1,51 @@
@@ -164,7 +164,7 @@ index 0000000000000000000000000000000000000000..bf596dd57bdbb142e2ae9eece6285a52
 +}
 diff --git a/internal/cli/vanilla_bandwidth_test.go b/internal/cli/vanilla_bandwidth_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..18a824dbf5e2dc9138838fa097a2512de1ffc380
+index 00000000..18a824db
 --- /dev/null
 +++ b/internal/cli/vanilla_bandwidth_test.go
 @@ -0,0 +1,51 @@
@@ -220,10 +220,10 @@ index 0000000000000000000000000000000000000000..18a824dbf5e2dc9138838fa097a2512d
 +	}
 +}
 diff --git a/mtglib/proxy.go b/mtglib/proxy.go
-index 12daeacab43a498d4ea323d6c24c4d41667d9ed6..f887a755ae94c28e647afcb84d888b4c568de1d1 100644
+index 862fb1cd..f389d4a3 100644
 --- a/mtglib/proxy.go
 +++ b/mtglib/proxy.go
-@@ -173,6 +173,7 @@ type Proxy struct {
+@@ -174,6 +174,7 @@ type Proxy struct {
  	ourIPv6        net.IP
  	advertisedPort int
  
@@ -231,7 +231,7 @@ index 12daeacab43a498d4ea323d6c24c4d41667d9ed6..f887a755ae94c28e647afcb84d888b4c
  	usageStateFile string
  	emitTraffic    bool
  
-@@ -293,6 +294,16 @@ func (p *Proxy) ServeConn(conn essentials.Conn) {
+@@ -297,6 +298,16 @@ func (p *Proxy) ServeConn(conn essentials.Conn) {
  		return
  	}
  
@@ -248,7 +248,7 @@ index 12daeacab43a498d4ea323d6c24c4d41667d9ed6..f887a755ae94c28e647afcb84d888b4c
  	if err := ctx.clientConn.SetDeadline(time.Time{}); err != nil {
  		ctx.logger.WarningError("cannot set deadline", err)
  		return
-@@ -305,12 +316,17 @@ func (p *Proxy) ServeConn(conn essentials.Conn) {
+@@ -309,12 +320,17 @@ func (p *Proxy) ServeConn(conn essentials.Conn) {
  
  	tracker := newIdleTracker(p.idleTimeout)
  
@@ -271,7 +271,7 @@ index 12daeacab43a498d4ea323d6c24c4d41667d9ed6..f887a755ae94c28e647afcb84d888b4c
  }
  
  // Serve starts a proxy on a given listener.
-@@ -388,7 +404,12 @@ func (p *Proxy) Shutdown() {
+@@ -392,7 +408,12 @@ func (p *Proxy) Shutdown() {
  // /stats counters carry across the swap. It returns ErrReloaderNotConfigured
  // when the proxy was built without a SecretsReloader, and an error (leaving the
  // current set active) when the reloader fails or yields no valid secret.
@@ -284,7 +284,7 @@ index 12daeacab43a498d4ea323d6c24c4d41667d9ed6..f887a755ae94c28e647afcb84d888b4c
  	if p.reloader == nil {
  		return ErrReloaderNotConfigured
  	}
-@@ -409,6 +430,12 @@ func (p *Proxy) ReloadSecrets() error {
+@@ -413,6 +434,12 @@ func (p *Proxy) ReloadSecrets() error {
  // connections. It is the single mutation point shared by ReloadSecrets and the
  // management-API mutators; the caller MUST hold reloadMu.
  func (p *Proxy) swapSecretConfigLocked(cfg SecretConfig) error {
@@ -297,7 +297,7 @@ index 12daeacab43a498d4ea323d6c24c4d41667d9ed6..f887a755ae94c28e647afcb84d888b4c
  	if len(cfg.Secrets) == 0 {
  		return ErrSecretInvalid
  	}
-@@ -914,6 +941,7 @@ func NewProxy(opts ProxyOpts) (*Proxy, error) {
+@@ -956,6 +983,7 @@ func NewProxy(opts ProxyOpts) (*Proxy, error) {
  		ourIPv4:                     opts.PublicIPv4,
  		ourIPv6:                     opts.PublicIPv6,
  		advertisedPort:              opts.AdvertisedPort,
@@ -306,7 +306,7 @@ index 12daeacab43a498d4ea323d6c24c4d41667d9ed6..f887a755ae94c28e647afcb84d888b4c
  		emitTraffic:                 opts.EmitTraffic,
  	}
 diff --git a/mtglib/proxy_api.go b/mtglib/proxy_api.go
-index 1ae7e82e662c67c8f98a91370e416ee52378c75f..94ab12375573c5006614a47b4f518deafd39e65d 100644
+index 1ae7e82e..94ab1237 100644
 --- a/mtglib/proxy_api.go
 +++ b/mtglib/proxy_api.go
 @@ -226,15 +226,15 @@ func (p *Proxy) startAPIServer(ctx context.Context, bindTo, token string) {
@@ -346,7 +346,7 @@ index 1ae7e82e662c67c8f98a91370e416ee52378c75f..94ab12375573c5006614a47b4f518dea
  	default:
  		return http.StatusBadRequest
 diff --git a/mtglib/proxy_opts.go b/mtglib/proxy_opts.go
-index 6b85e6ae8e3aa5be2b34fca1c48f7bf24daee71a..c58c6824c57b064599d319147680ec0907f8e93e 100644
+index d21e0c55..ea53a7a2 100644
 --- a/mtglib/proxy_opts.go
 +++ b/mtglib/proxy_opts.go
 @@ -34,6 +34,9 @@ type SecretConfig struct {
@@ -359,7 +359,7 @@ index 6b85e6ae8e3aa5be2b34fca1c48f7bf24daee71a..c58c6824c57b064599d319147680ec09
  	// Secret defines a secret which should be used by a proxy.
  	//
  	// Deprecated: Use Secrets instead for multi-secret support.
-@@ -350,7 +353,7 @@ func (p ProxyOpts) valid() error {
+@@ -363,7 +366,7 @@ func (p ProxyOpts) valid() error {
  		}
  	}
  
@@ -370,7 +370,7 @@ index 6b85e6ae8e3aa5be2b34fca1c48f7bf24daee71a..c58c6824c57b064599d319147680ec09
  // getSecrets returns the effective secrets map. If Secrets is populated, it is
 diff --git a/mtglib/vanilla_bandwidth.go b/mtglib/vanilla_bandwidth.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..5ae9df0e9a833cc36ada317ee6a749aa33dc456c
+index 00000000..5ae9df0e
 --- /dev/null
 +++ b/mtglib/vanilla_bandwidth.go
 @@ -0,0 +1,113 @@
@@ -489,7 +489,7 @@ index 0000000000000000000000000000000000000000..5ae9df0e9a833cc36ada317ee6a749aa
 +}
 diff --git a/mtglib/vanilla_bandwidth_test.go b/mtglib/vanilla_bandwidth_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..6d619b1010577bbe8c888a7c81aeaf46be1b3916
+index 00000000..6d619b10
 --- /dev/null
 +++ b/mtglib/vanilla_bandwidth_test.go
 @@ -0,0 +1,273 @@

@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"maps"
 	"slices"
 	"strconv"
@@ -353,11 +355,22 @@ func (row bandwidthInventoryRow) addBandwidthAttachment(attachments map[string]b
 		}
 		protocol, credential, _ = bandwidthShadowsocksCredential(inbound.method, inbound.serverKey, userMethod, firstBandwidthCredential(remote.Password, row.Password))
 	case model.WireGuard:
-		public, psk := row.PublicKey, row.PreSharedKey
-		if client, exists := inbound.publicKeys[strings.ToLower(strings.TrimSpace(row.Email))]; exists {
-			public, psk = client.PublicKey, client.PreSharedKey
+		client := model.Client{PublicKey: row.PublicKey, PreSharedKey: row.PreSharedKey}
+		if configured, exists := inbound.publicKeys[strings.ToLower(strings.TrimSpace(row.Email))]; exists {
+			client = configured
 		}
-		credential, _ = bandwidthWireGuardCredential(public, psk)
+		for _, peer := range model.WireguardClients(client) {
+			credential, err := bandwidthWireGuardCredential(peer.PublicKey, peer.PreSharedKey)
+			if err != nil || credential == "" {
+				attachment.Unsupported = true
+				continue
+			}
+			attachment.Bindings = append(attachment.Bindings, bandwidthexchange.PolicyBinding{
+				Protocol: protocol, Fingerprint: bandwidthexchange.CredentialFingerprint(protocol, credential),
+			})
+		}
+		attachments[key] = attachment
+		return
 	case model.TUIC, model.AmneziaWG, model.MTProto:
 		credential = inbound.sidecar[row.Email]
 	}
@@ -476,6 +489,142 @@ func (ClientBandwidthService) Save(ctx context.Context, panel *bandwidthruntime.
 		return nil
 	})
 	return settings, err
+}
+
+// DecodeClientBandwidthPolicy applies the same wire format to creation and editing.
+func DecodeClientBandwidthPolicy(body io.Reader) (bandwidthruntime.ClientBandwidthPolicy, error) {
+	var request struct {
+		TotalBitsPerSecond *int64            `json:"totalBitsPerSecond"`
+		NodeBitsPerSecond  map[string]*int64 `json:"nodeBitsPerSecond"`
+	}
+	if err := jsonv2.UnmarshalRead(body, &request, jsonv2.RejectUnknownMembers(true)); err != nil || request.TotalBitsPerSecond == nil || request.NodeBitsPerSecond == nil {
+		return bandwidthruntime.ClientBandwidthPolicy{}, errors.New("totalBitsPerSecond and nodeBitsPerSecond must be provided as an integer and an object")
+	}
+	policy := bandwidthruntime.ClientBandwidthPolicy{
+		TotalBitsPerSecond: *request.TotalBitsPerSecond,
+		NodeBitsPerSecond:  make(map[string]int64, len(request.NodeBitsPerSecond)),
+	}
+	for key, rate := range request.NodeBitsPerSecond {
+		if rate == nil {
+			return bandwidthruntime.ClientBandwidthPolicy{}, errors.New("bandwidth node limit must be an integer")
+		}
+		policy.NodeBitsPerSecond[key] = *rate
+	}
+	return policy, nil
+}
+
+type clientBandwidthCreation struct {
+	email  string
+	subID  string
+	policy bandwidthruntime.ClientBandwidthPolicy
+	nodes  map[int]string
+}
+
+func prepareClientBandwidthCreation(db *gorm.DB, client model.Client, ids []int, policy *bandwidthruntime.ClientBandwidthPolicy) (*clientBandwidthCreation, error) {
+	if policy == nil {
+		return nil, nil
+	}
+	if err := validateClientBandwidth(*policy); err != nil {
+		return nil, err
+	}
+	nodes, err := bandwidthNodesForInbounds(db, ids)
+	if err != nil {
+		return nil, err
+	}
+	associated := make(map[string]struct{}, len(nodes))
+	for _, key := range nodes {
+		associated[key] = struct{}{}
+	}
+	for key := range policy.NodeBitsPerSecond {
+		if _, ok := associated[key]; !ok {
+			return nil, errors.New("bandwidth node is not selected for this client")
+		}
+	}
+	creation := &clientBandwidthCreation{email: client.Email, subID: client.SubID, policy: *policy, nodes: nodes}
+	clientID, err := creation.savedClientID(db, false)
+	if err != nil {
+		return nil, err
+	}
+	if clientID != 0 {
+		if err := creation.matchSavedPolicy(db, clientID); err != nil {
+			return nil, err
+		}
+	}
+	return creation, nil
+}
+
+func bandwidthNodesForInbounds(db *gorm.DB, ids []int) (map[int]string, error) {
+	keys := make(map[int]string, len(ids))
+	for _, batch := range chunkInts(ids, sqlInChunk) {
+		var rows []struct {
+			ID          int
+			InboundNode bandwidthInboundNode `gorm:"embedded"`
+		}
+		if err := db.Table("inbounds").Select("inbounds.id, "+bandwidthInboundNodeColumns).
+			Joins("LEFT JOIN nodes ON nodes.id = inbounds.node_id").
+			Where("inbounds.id IN ?", batch).Scan(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			keys[row.ID] = row.InboundNode.bandwidthNodeKey()
+		}
+	}
+	return keys, nil
+}
+
+func (creation *clientBandwidthCreation) savedClientID(db *gorm.DB, lock bool) (int, error) {
+	var client model.ClientRecord
+	query := db.Select("id").Where("email = ? AND sub_id = ?", creation.email, creation.subID)
+	if lock {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := query.Take(&client).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, nil
+	}
+	return client.Id, err
+}
+
+var errInitialClientBandwidthConflict = errors.New("this client already has a different bandwidth policy. Open Edit Client to change it")
+
+func (creation *clientBandwidthCreation) matchSavedPolicy(db *gorm.DB, clientID int) error {
+	saved, err := readClientBandwidth(db, clientID)
+	if err != nil {
+		return err
+	}
+	if saved.TotalBitsPerSecond != creation.policy.TotalBitsPerSecond || !maps.Equal(saved.NodeBitsPerSecond, creation.policy.NodeBitsPerSecond) {
+		return errInitialClientBandwidthConflict
+	}
+	return nil
+}
+
+func (creation *clientBandwidthCreation) persist(tx *gorm.DB, inboundID int, allowInsert bool) error {
+	keys, err := bandwidthNodesForInbounds(tx, []int{inboundID})
+	if err != nil {
+		return err
+	}
+	if keys[inboundID] == "" || keys[inboundID] != creation.nodes[inboundID] {
+		return errors.New("the selected inbound changed nodes during client creation")
+	}
+	clientID, err := creation.savedClientID(tx, true)
+	if err != nil {
+		return err
+	}
+	if clientID == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	if allowInsert {
+		row := model.ClientBandwidth{
+			ClientID: clientID, TotalBitsPerSecond: creation.policy.TotalBitsPerSecond,
+			NodeBitsPerSecond: creation.policy.NodeBitsPerSecond,
+		}
+		// Another writer can win the insert. Match its policy rather than overwrite it.
+		result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "client_id"}}, DoNothing: true}).Create(&row)
+		if result.Error != nil || result.RowsAffected == 1 {
+			return result.Error
+		}
+	}
+	return creation.matchSavedPolicy(tx, clientID)
 }
 
 func validateClientBandwidth(policy bandwidthruntime.ClientBandwidthPolicy) error {

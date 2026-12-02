@@ -11,9 +11,11 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthruntime"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
@@ -66,10 +68,11 @@ type ClientService struct{}
 var ErrClientNotInInbound = errors.New("client not found in inbound")
 
 type ClientCreatePayload struct {
-	Client     model.Client           `json:"client"`
-	InboundIds []int                  `json:"inboundIds"`
-	LimitHwid  int                    `json:"-"`
-	Traffic    *ClientPortableTraffic `json:"traffic,omitempty"`
+	Client     model.Client                            `json:"client"`
+	InboundIds []int                                   `json:"inboundIds"`
+	LimitHwid  int                                     `json:"-"`
+	Traffic    *ClientPortableTraffic                  `json:"traffic,omitempty"`
+	Bandwidth  *bandwidthruntime.ClientBandwidthPolicy `json:"bandwidth,omitempty"`
 }
 
 const sqlInChunk = 400
@@ -84,6 +87,7 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 		Client     json.RawMessage        `json:"client"`
 		InboundIds []int                  `json:"inboundIds"`
 		Traffic    *ClientPortableTraffic `json:"traffic"`
+		Bandwidth  json.RawMessage        `json:"bandwidth"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -93,6 +97,14 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(raw.Client, &withHwid); err != nil {
 			return err
 		}
+	}
+	p.Bandwidth = nil
+	if len(raw.Bandwidth) != 0 {
+		policy, err := DecodeClientBandwidthPolicy(bytes.NewReader(raw.Bandwidth))
+		if err != nil {
+			return err
+		}
+		p.Bandwidth = &policy
 	}
 	p.Client = withHwid.Client
 	p.InboundIds = raw.InboundIds
@@ -110,12 +122,14 @@ func (p *ClientCreatePayload) UnmarshalJSON(data []byte) error {
 
 func (p ClientCreatePayload) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Client     clientPayloadWithHwid  `json:"client"`
-		InboundIds []int                  `json:"inboundIds"`
-		Traffic    *ClientPortableTraffic `json:"traffic,omitempty"`
+		Client     clientPayloadWithHwid                   `json:"client"`
+		InboundIds []int                                   `json:"inboundIds"`
+		Traffic    *ClientPortableTraffic                  `json:"traffic,omitempty"`
+		Bandwidth  *bandwidthruntime.ClientBandwidthPolicy `json:"bandwidth,omitempty"`
 	}{
 		Client:     clientPayloadWithHwid{Client: p.Client, LimitHwid: p.LimitHwid},
 		InboundIds: p.InboundIds,
 		Traffic:    p.Traffic,
+		Bandwidth:  p.Bandwidth,
 	})
 }

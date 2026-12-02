@@ -243,6 +243,18 @@ func (s *InboundService) GetInboundsForNodeSync(userID int, includeProxyBindings
 	if err != nil {
 		return nil, "", err
 	}
+	if err := overlayNodeSnapshotCredentials(database.GetDB(), inbounds); err != nil {
+		return nil, "", err
+	}
+	guid := ""
+	if includeProxyBindings {
+		guid = s.panelGuid()
+	}
+	rows, err := nodeSnapshotProxyBindings(inbounds, guid)
+	return rows, guid, err
+}
+
+func overlayNodeSnapshotCredentials(db *gorm.DB, inbounds []*model.Inbound) error {
 	direct := make(map[int]*model.Inbound)
 	ids := make([]int, 0, len(inbounds))
 	for _, inbound := range inbounds {
@@ -257,12 +269,12 @@ func (s *InboundService) GetInboundsForNodeSync(userID int, includeProxyBindings
 			Email                string
 			UUID, Auth, Password string
 		}
-		err := database.GetDB().Table("clients").
+		err := db.Table("clients").
 			Select("client_inbounds.inbound_id, clients.email, clients.uuid, clients.auth, clients.password").
 			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
 			Where("client_inbounds.inbound_id IN ?", batch).Scan(&clients).Error
 		if err != nil {
-			return nil, "", err
+			return err
 		}
 		credentials := make(map[int]map[string]string, len(batch))
 		for _, client := range clients {
@@ -285,15 +297,14 @@ func (s *InboundService) GetInboundsForNodeSync(userID int, includeProxyBindings
 			inbound.Settings = overlayNodeSyncAuth(inbound.Settings, inbound.Protocol, byEmail)
 		}
 	}
-	guid := ""
-	if includeProxyBindings {
-		guid = s.panelGuid()
-	}
-	rows, err := nodeSnapshotProxyBindings(inbounds, guid)
-	return rows, guid, err
+	return nil
 }
 
 func nodeSnapshotProxyBindings(inbounds []*model.Inbound, selfGUID string) ([]runtime.NodeSnapshotInbound, error) {
+	return nodeSnapshotProxyBindingsWithDB(database.GetDB(), inbounds, selfGUID)
+}
+
+func nodeSnapshotProxyBindingsWithDB(db *gorm.DB, inbounds []*model.Inbound, selfGUID string) ([]runtime.NodeSnapshotInbound, error) {
 	rows := make([]runtime.NodeSnapshotInbound, 0, len(inbounds))
 	marked := make(map[int][]*bandwidthProxyAccount)
 	var ids []int
@@ -331,7 +342,7 @@ func nodeSnapshotProxyBindings(inbounds []*model.Inbound, selfGUID string) ([]ru
 	owners := make(map[int]model.ClientRecord)
 	for _, batch := range chunkInts(ids, sqlInChunk) {
 		var clients []model.ClientRecord
-		if err := database.GetDB().Select("id, email").
+		if err := db.Select("id, email").
 			Where("id IN ? AND enable = ?", batch, true).Find(&clients).Error; err != nil {
 			return nil, err
 		}
