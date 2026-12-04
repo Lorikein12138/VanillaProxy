@@ -7,10 +7,11 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/xtls/xray-core/proxy/vless"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthruntime"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/xtls/xray-core/proxy/vless"
 
 	"gorm.io/gorm"
 )

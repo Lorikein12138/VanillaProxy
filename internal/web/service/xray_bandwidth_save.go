@@ -3,9 +3,10 @@ package service
 import (
 	"fmt"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
-	"gorm.io/gorm"
 )
 
 func validateBandwidthTemplateInboundTags(db *gorm.DB, inbounds []xray.InboundConfig) error {

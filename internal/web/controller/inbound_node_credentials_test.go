@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -56,8 +57,10 @@ func TestNodeSyncSnapshotUsesEffectiveNativeCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	proxy := model.Inbound{UserId: 1, Tag: "bound-http", Protocol: model.HTTP, Port: 23504, Enable: true,
-		Settings: fmt.Sprintf(`{"accounts":[{"user":"proxy-user","pass":"password","bandwidthClientId":%d}]}`, client.Id)}
+	proxy := model.Inbound{
+		UserId: 1, Tag: "bound-http", Protocol: model.HTTP, Port: 23504, Enable: true,
+		Settings: fmt.Sprintf(`{"accounts":[{"user":"proxy-user","pass":"password","bandwidthClientId":%d}]}`, client.Id),
+	}
 	if err := db.Create(&proxy).Error; err != nil {
 		t.Fatal(err)
 	}

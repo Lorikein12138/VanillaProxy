@@ -14,14 +14,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
-	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/encoding"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild"
 )
 
 func TestMain(m *testing.M) {

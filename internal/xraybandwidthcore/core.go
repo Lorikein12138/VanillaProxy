@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidth"
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/serial"
@@ -14,6 +13,8 @@ import (
 	"github.com/xtls/xray-core/features/routing"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidth"
 )
 
 type dispatcherOptionsKey struct{}

@@ -8,8 +8,6 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/app/proxyman"
 	handlercommand "github.com/xtls/xray-core/app/proxyman/command"
@@ -33,6 +31,9 @@ import (
 	grpctransport "github.com/xtls/xray-core/transport/internet/grpc"
 	hytransport "github.com/xtls/xray-core/transport/internet/hysteria"
 	"golang.org/x/text/cases"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 )
 
 const (
@@ -390,7 +391,7 @@ func bindKnownAccounts(accounts, clients map[string]string, allowUnmetered bool)
 		if !exists {
 			return nil, errors.New("handshake references an unknown authenticated email")
 		}
-		if !(allowUnmetered && id == launch.UnmeteredXrayAccountID) &&
+		if (!allowUnmetered || id != launch.UnmeteredXrayAccountID) &&
 			(len(id) == 0 || len(id) > 256 || strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0) {
 			return nil, errors.New("invalid canonical client ID")
 		}

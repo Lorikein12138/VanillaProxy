@@ -313,10 +313,14 @@ func TestCompactNodeSnapshotPreservesBandwidthProjection(t *testing.T) {
 	if err := db.Create(&owner).Error; err != nil {
 		t.Fatal(err)
 	}
-	proxy := model.Inbound{UserId: 1, Tag: "proxy", Port: 10080, Enable: true, Protocol: model.HTTP,
-		Settings: fmt.Sprintf(`{"accounts":[{"user":"proxy-user","pass":"local-secret","bandwidthClientId":%d}]}`, owner.Id)}
-	native := model.Inbound{UserId: 1, Tag: "native", Port: 10443, Enable: true, Protocol: model.VLESS,
-		Settings: `{"clients":[{"email":"owner","id":"stale-mirror-id","enable":true}]}`}
+	proxy := model.Inbound{
+		UserId: 1, Tag: "proxy", Port: 10080, Enable: true, Protocol: model.HTTP,
+		Settings: fmt.Sprintf(`{"accounts":[{"user":"proxy-user","pass":"local-secret","bandwidthClientId":%d}]}`, owner.Id),
+	}
+	native := model.Inbound{
+		UserId: 1, Tag: "native", Port: 10443, Enable: true, Protocol: model.VLESS,
+		Settings: `{"clients":[{"email":"owner","id":"stale-mirror-id","enable":true}]}`,
+	}
 	for _, inbound := range []*model.Inbound{&proxy, &native} {
 		if err := db.Create(inbound).Error; err != nil {
 			t.Fatal(err)

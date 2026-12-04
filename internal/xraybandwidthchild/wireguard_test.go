@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
@@ -14,6 +12,9 @@ import (
 	"github.com/xtls/xray-core/infra/conf/serial"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/wireguard"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 )
 
 const (

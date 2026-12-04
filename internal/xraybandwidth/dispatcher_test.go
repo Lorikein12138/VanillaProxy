@@ -250,7 +250,7 @@ func TestReaderReturnsFinalDataAndError(t *testing.T) {
 		mb, err := reader.ReadMultiBuffer()
 		size := int(mb.Len())
 		buf.ReleaseMulti(mb)
-		if size != expected.size || err != expected.err {
+		if size != expected.size || !errors.Is(err, expected.err) {
 			t.Fatalf("got size %d and error %v, want %d and %v", size, err, expected.size, expected.err)
 		}
 	}

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 	"github.com/xtls/xray-core/app/proxyman"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -22,6 +21,8 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 	masquetransport "github.com/xtls/xray-core/transport/internet/masque"
 	"github.com/xtls/xray-core/transport/internet/tls"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 )
 
 func TestPatchedMASQUECONNECTIPMetersLoopback(t *testing.T) {

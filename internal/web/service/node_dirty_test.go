@@ -85,9 +85,11 @@ func TestSetRemoteTraffic_JustPushedPreservesClientFlowAndCountsUsage(t *testing
 
 			const vision = "xtls-rprx-vision"
 			client := model.Client{Email: "snapshot-flow@example.com", Enable: true, Flow: vision}
-			inbound := &model.Inbound{UserId: 1, NodeID: &node.Id, Tag: "in-443-tcp", Port: 443,
+			inbound := &model.Inbound{
+				UserId: 1, NodeID: &node.Id, Tag: "in-443-tcp", Port: 443,
 				Enable: true, Protocol: model.VLESS, Settings: clientsSettings(t, []model.Client{client}),
-				StreamSettings: `{"network":"tcp","security":"reality"}`}
+				StreamSettings: `{"network":"tcp","security":"reality"}`,
+			}
 			if err := db.Create(inbound).Error; err != nil {
 				t.Fatal(err)
 			}

@@ -10,9 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xtls/xray-core/proxy/vless"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthruntime"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/xtls/xray-core/proxy/vless"
 )
 
 func setTestBandwidthAuthorityPeer(t *testing.T, nodeID int) {
@@ -66,8 +67,10 @@ func TestClientWritesRequireVisionOnlyForManagedEncryptedVLESS(t *testing.T) {
 	const reality = `{"network":"tcp","security":"reality"}`
 	addInbound := func(port, nodeID int, protocol model.Protocol, settings string) *model.Inbound {
 		t.Helper()
-		ib := &model.Inbound{Port: port, Tag: fmt.Sprintf("in-%d", port), NodeID: &nodeID, Enable: true,
-			Protocol: protocol, Settings: settings, StreamSettings: reality}
+		ib := &model.Inbound{
+			Port: port, Tag: fmt.Sprintf("in-%d", port), NodeID: &nodeID, Enable: true,
+			Protocol: protocol, Settings: settings, StreamSettings: reality,
+		}
 		if err := db.Create(ib).Error; err != nil {
 			t.Fatal(err)
 		}

@@ -554,6 +554,7 @@ jobs:
           # Pinned: "latest" let the lint result drift between runs, so the same
           # commit could pass today and fail tomorrow on a new upstream release.
           version: v2.15.0
+          args: --max-same-issues=0 --max-issues-per-linter=0
 
   shell-lint:
     name: Shell and Workflow Checks

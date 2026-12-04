@@ -8,12 +8,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"github.com/xtls/xray-core/infra/conf"
 	ss2022 "github.com/xtls/xray-core/proxy/shadowsocks_2022"
 	"gorm.io/gorm"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
 type bandwidthProxyAccount struct {

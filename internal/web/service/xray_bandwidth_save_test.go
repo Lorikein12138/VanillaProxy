@@ -12,13 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/common/geodata"
+	"github.com/xtls/xray-core/proxy/wireguard"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthruntime"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
-	"github.com/xtls/xray-core/common/geodata"
-	"github.com/xtls/xray-core/proxy/wireguard"
-	"google.golang.org/protobuf/proto"
 )
 
 func TestSaveBandwidthXrayTemplatePreservesPreviousSettings(t *testing.T) {
@@ -172,10 +173,14 @@ func TestSaveBandwidthGeneratedPanelFieldsReachPrivateChild(t *testing.T) {
 
 	svc := &InboundService{}
 	for _, inbound := range []*model.Inbound{
-		{Tag: "panel-ss", Protocol: model.Shadowsocks, Listen: "127.0.0.1", Enable: true, Port: reserveTCP(),
-			Settings: `{"method":"aes-128-gcm","ivCheck":false,"network":"tcp","clients":[{"email":"peer","enable":true,"password":"secret"}]}`},
-		{Tag: "panel-wg", Protocol: model.WireGuard, Listen: "127.0.0.1", Enable: true, Port: reserveUDP(),
-			Settings: `{"secretKey":"` + strings.Repeat("ab", 32) + `","address":["10.60.0.1/24"],"subnetIp":"10.60.0.0","subnetCidr":24,"dns":"10.60.0.1","noKernelTun":true,"peers":[],"clients":[{"email":"wg-peer","enable":true,"publicKey":"` + strings.Repeat("cd", 32) + `","allowedIPs":["10.60.0.2/32"]}]}`},
+		{
+			Tag: "panel-ss", Protocol: model.Shadowsocks, Listen: "127.0.0.1", Enable: true, Port: reserveTCP(),
+			Settings: `{"method":"aes-128-gcm","ivCheck":false,"network":"tcp","clients":[{"email":"peer","enable":true,"password":"secret"}]}`,
+		},
+		{
+			Tag: "panel-wg", Protocol: model.WireGuard, Listen: "127.0.0.1", Enable: true, Port: reserveUDP(),
+			Settings: `{"secretKey":"` + strings.Repeat("ab", 32) + `","address":["10.60.0.1/24"],"subnetIp":"10.60.0.0","subnetCidr":24,"dns":"10.60.0.1","noKernelTun":true,"peers":[],"clients":[{"email":"wg-peer","enable":true,"publicKey":"` + strings.Repeat("cd", 32) + `","allowedIPs":["10.60.0.2/32"]}]}`,
+		},
 	} {
 		if _, _, err := svc.AddInbound(inbound); err != nil {
 			t.Fatalf("normal %s panel save failed: %v", inbound.Protocol, err)
@@ -248,16 +253,20 @@ func TestSavedGeneratedInboundsAllowExplicitUnmeteredXrayAccounts(t *testing.T) 
 			tlsStream := strings.TrimSuffix(bandwidthChildTestTLSStream(t, "hysteria"), "}") +
 				`,"hysteriaSettings":{"version":2}}`
 			inbounds := []*model.Inbound{
-				{Tag: "opt-vless", Protocol: model.VLESS, Listen: "127.0.0.1", Enable: true, Port: reserveTCP(),
+				{
+					Tag: "opt-vless", Protocol: model.VLESS, Listen: "127.0.0.1", Enable: true, Port: reserveTCP(),
 					Settings: `{"decryption":"none","clients":[
 						{"id":"00000000-0000-4000-8000-000000000001","email":"peer","enable":true},
 						{"id":"00000000-0000-4000-8000-000000000002","email":"ordinary","enable":true}
-					]}`},
-				{Tag: "opt-hysteria", Protocol: model.Hysteria, Listen: "127.0.0.1", Enable: true, Port: reserveUDP(),
+					]}`,
+				},
+				{
+					Tag: "opt-hysteria", Protocol: model.Hysteria, Listen: "127.0.0.1", Enable: true, Port: reserveUDP(),
 					StreamSettings: tlsStream, Settings: `{"version":2,"clients":[
 						{"auth":"limited-auth","email":"wg-peer","enable":true},
 						{"auth":"ordinary-auth","email":"ordinary-hy","enable":true}
-					]}`},
+					]}`,
+				},
 			}
 			release()
 			if err := (&XraySettingService{}).SaveXraySetting(string(mustJSON(t, template))); err != nil {

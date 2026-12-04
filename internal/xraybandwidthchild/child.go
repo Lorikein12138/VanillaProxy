@@ -14,13 +14,14 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 	"github.com/xtls/xray-core/common/platform"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf/serial"
 	_ "github.com/xtls/xray-core/main/distro/all"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 )
 
 // Command is the private child entry point of the panel binary.

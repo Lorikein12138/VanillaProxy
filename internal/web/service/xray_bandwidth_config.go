@@ -13,12 +13,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/infra/conf"
@@ -29,6 +23,13 @@ import (
 	vlessinbound "github.com/xtls/xray-core/proxy/vless/inbound"
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport/internet/reality"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 )
 
 // prepareBandwidthXrayConfig checks the generated ingress inventory and freezes
