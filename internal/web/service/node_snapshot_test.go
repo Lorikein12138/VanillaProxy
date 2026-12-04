@@ -96,6 +96,7 @@ func TestNodeSnapshotUnchangedAvoidsSettingsAndDetectsDirectEdits(t *testing.T) 
 func TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas(t *testing.T) {
 	db := initNodeSnapshotDB(t, filepath.Join(t.TempDir(), "merge.db"))
 	seedNodeRow(t, db, &model.Node{Id: 1, Name: "snapshot", Address: "127.0.0.1", Port: 2096, ApiToken: "token", Enable: true})
+	setTestBandwidthAuthorityPeer(t, 1)
 	svc := &InboundService{}
 	snap := snapshotWithClients(t, "snapshot", `{"clients":[{"email":"client","enable":true}]}`, xray.ClientTraffic{Email: "client", Enable: true, Up: 100})
 	snap.Inbounds[0].Id = 1
@@ -126,6 +127,9 @@ func TestNodeSnapshotMergeSkipsUnchangedStructureAndPreservesDeltas(t *testing.T
 	}
 	for _, q := range log.statements {
 		lower := strings.ToLower(q)
+		if strings.Contains(lower, "clients.id as client_id, clients.email") {
+			t.Fatalf("unchanged merge rebuilt the bandwidth inventory: %s", q)
+		}
 		if strings.Contains(lower, "select * from `inbounds`") || strings.Contains(lower, "select * from \"inbounds\"") || strings.Contains(lower, "select * from `clients`") || strings.Contains(lower, "select * from \"clients\"") {
 			t.Fatalf("unchanged merge rebuilt configuration: %s", q)
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strconv"
@@ -87,38 +88,118 @@ type PolicyAck struct {
 	ReadyEmails []string `json:"ready_emails,omitempty"`
 }
 
+// PolicyCapacityError describes a limit exceeded by one peer's candidate.
+type PolicyCapacityError struct {
+	NodeID    string
+	Dimension string
+	Actual    int
+	Limit     int
+}
+
+func (e *PolicyCapacityError) Error() string {
+	return fmt.Sprintf("bandwidth policy capacity on node %q: %s %d exceeds limit %d", e.NodeID, e.Dimension, e.Actual, e.Limit)
+}
+
+type PolicyCapacityUsage struct {
+	ClientIDs int
+	Accounts  int
+	BodyBytes int
+}
+
+func (u PolicyCapacityUsage) Check(nodeID string) error {
+	for _, dimension := range []struct {
+		name          string
+		actual, limit int
+	}{
+		{"managed client IDs", u.ClientIDs, MaxClients},
+		{"accounts", u.Accounts, MaxPolicyAccounts},
+		{"body bytes", u.BodyBytes, MaxPolicyBody},
+	} {
+		if dimension.actual > dimension.limit {
+			return &PolicyCapacityError{NodeID: nodeID, Dimension: dimension.name, Actual: dimension.actual, Limit: dimension.limit}
+		}
+	}
+	return nil
+}
+
+// EncodeForPublish validates the content and measures the exact JSON sent to a
+// peer. The caller checks the usage before sending those bytes.
+func (p PolicySnapshot) EncodeForPublish(staticIDs map[string]struct{}) ([]byte, PolicyCapacityUsage, error) {
+	rates, err := p.validateContents()
+	if err != nil {
+		return nil, PolicyCapacityUsage{}, err
+	}
+	for id := range staticIDs {
+		if _, exists := rates[id]; !exists {
+			rates[id] = 0
+		}
+	}
+	usage := PolicyCapacityUsage{ClientIDs: len(rates), Accounts: len(p.Accounts)}
+	encoded := policyPublishBuffer{keepBytes: usage.Check(p.NodeID) == nil}
+	if err := json.MarshalWrite(&encoded, p); err != nil {
+		return nil, PolicyCapacityUsage{}, errors.New("cannot encode automatic bandwidth policy")
+	}
+	usage.BodyBytes = encoded.size
+	return encoded.data, usage, nil
+}
+
+// An oversized candidate still needs an exact measure for recovery writes,
+// but does not need to retain an unsendable payload in memory.
+type policyPublishBuffer struct {
+	data      []byte
+	size      int
+	keepBytes bool
+}
+
+func (b *policyPublishBuffer) Write(p []byte) (int, error) {
+	b.size += len(p)
+	if b.size > MaxPolicyBody {
+		b.keepBytes = false
+		b.data = nil
+	}
+	if b.keepBytes {
+		b.data = append(b.data, p...)
+	}
+	return len(p), nil
+}
+
 func (p PolicySnapshot) Validate() error {
-	if !ValidIdentity(p.NodeID) || !ValidIdentity(p.Generation) || p.Accounts == nil || len(p.Accounts) > MaxPolicyAccounts {
-		return errors.New("invalid bandwidth policy snapshot")
+	rates, err := p.validateContents()
+	if err != nil {
+		return err
+	}
+	return (PolicyCapacityUsage{ClientIDs: len(rates), Accounts: len(p.Accounts)}).Check(p.NodeID)
+}
+
+func (p PolicySnapshot) validateContents() (map[string]int64, error) {
+	if !ValidIdentity(p.NodeID) || !ValidIdentity(p.Generation) || p.Accounts == nil {
+		return nil, errors.New("invalid bandwidth policy snapshot")
 	}
 	seen := make(map[string]struct{}, len(p.Accounts))
 	rates := make(map[string]int64)
 	for _, account := range p.Accounts {
 		if !validPolicyEmail(account.Email) {
-			return errors.New("invalid bandwidth policy email")
+			return nil, errors.New("invalid bandwidth policy email")
 		}
 		if err := account.validateBindings(); err != nil {
-			return err
+			return nil, err
 		}
 		if _, exists := seen[account.Email]; exists {
-			return errors.New("duplicate bandwidth policy email")
+			return nil, errors.New("duplicate bandwidth policy email")
 		}
 		seen[account.Email] = struct{}{}
 		if account.ClientID == "" && account.RequestedBitsPerSecond == 0 {
 			continue
 		}
 		if !ValidIdentity(account.ClientID) || account.RequestedBitsPerSecond <= 0 || account.RequestedBitsPerSecond > 1<<53-1 {
-			return errors.New("invalid bandwidth policy rate or client ID")
+			return nil, errors.New("invalid bandwidth policy rate or client ID")
 		}
 		if prior, exists := rates[account.ClientID]; exists && prior != account.RequestedBitsPerSecond {
-			return errors.New("inconsistent bandwidth policy rate for one client ID")
+			return nil, errors.New("inconsistent bandwidth policy rate for one client ID")
 		}
 		rates[account.ClientID] = account.RequestedBitsPerSecond
 	}
-	if len(rates) > MaxClients {
-		return errors.New("too many managed bandwidth policy client IDs")
-	}
-	return nil
+	return rates, nil
 }
 
 func (account PolicyAccount) validateBindings() error {

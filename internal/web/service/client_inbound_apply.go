@@ -248,7 +248,7 @@ func (s *ClientService) delInboundClients(inboundSvc *InboundService, inboundId 
 
 	// Persist the batch deletion atomically, serialized against the traffic poll
 	// to avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+	if txErr := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		for _, t := range targets {
 			if t.emailShared || keepTraffic {
 				continue
@@ -499,7 +499,7 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 			if initialBandwidth == nil {
 				return false, nil
 			}
-			return false, runSerializedTx(func(tx *gorm.DB) error {
+			return false, runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 				return initialBandwidth.persist(tx, oldInbound.Id, false)
 			})
 		}
@@ -634,7 +634,7 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 
 	// Persist client stats + inbound atomically, serialized against the traffic
 	// poll to avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+	if txErr := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		var mayInsertBandwidth bool
 		if initialBandwidth != nil {
 			clientID, err := initialBandwidth.savedClientID(tx, true)
@@ -784,6 +784,10 @@ func (s *ClientService) addInboundClient(inboundSvc *InboundService, data *model
 }
 
 func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string) (bool, error) {
+	return s.updateInboundClient(inboundSvc, data, oldEmail, nil)
+}
+
+func (s *ClientService) updateInboundClient(inboundSvc *InboundService, data *model.Inbound, oldEmail string, dirtyInboundIDs []int) (bool, error) {
 	defer InvalidateSubData()
 	defer lockInbound(data.Id).Unlock()
 
@@ -1090,7 +1094,7 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 
 	// Persist client stats + inbound atomically, serialized against the traffic
 	// poll to avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+	if txErr := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		// Same re-check-inside-the-writer rule as AddInboundClient (#6225):
 		// the pre-tx pass can race a concurrent writer on another inbound.
 		if oldInbound.Protocol == model.WireGuard {
@@ -1198,6 +1202,11 @@ func (s *ClientService) UpdateInboundClient(inboundSvc *InboundService, data *mo
 		}
 		if err := inboundSvc.validateCommittedBandwidthInboundClients(tx, oldInbound.Id); err != nil {
 			return err
+		}
+		// Keep independently committed steps from exposing a partial rename.
+		// The capacity writer rolls these dirty markers back with the edit.
+		if len(dirtyInboundIDs) != 0 {
+			return markInboundNodesDirtyTx(tx, dirtyInboundIDs)
 		}
 		if oldInbound.NodeID != nil {
 			return (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID)
@@ -1355,7 +1364,13 @@ func (s *ClientService) DelInboundClientByEmail(inboundSvc *InboundService, inbo
 
 	// Persist the deletion atomically, serialized against the traffic poll to
 	// avoid the cross-transaction lock-order deadlock (runSerializedTx).
-	if txErr := runSerializedTx(func(tx *gorm.DB) error {
+	writeTx := runSerializedTx
+	if !fullDelete {
+		writeTx = func(apply func(*gorm.DB) error) error {
+			return runBandwidthCapacityTx(clientBandwidthAuthority.Load(), apply)
+		}
+	}
+	if txErr := writeTx(func(tx *gorm.DB) error {
 		if !emailShared && !keepTraffic {
 			if e := inboundSvc.DelClientIPs(tx, email); e != nil {
 				logger.Error("Error in delete client IPs")

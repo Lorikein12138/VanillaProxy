@@ -207,7 +207,7 @@ func (s *ClientService) mutateWireguardDevices(email string, change func(*model.
 		lock := lockInbound(inbound.Id)
 		defer lock.Unlock()
 	}
-	err = runSerializedTx(func(tx *gorm.DB) error {
+	err = runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		record, err := s.GetRecordByEmail(tx, email)
 		if err != nil {
 			return err

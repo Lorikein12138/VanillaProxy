@@ -445,7 +445,10 @@ func (ClientBandwidthService) Save(ctx context.Context, panel *bandwidthruntime.
 		return ClientBandwidthSettings{}, err
 	}
 	var settings ClientBandwidthSettings
-	err := runSerializedTx(func(tx *gorm.DB) error {
+	if panel == nil {
+		panel = clientBandwidthAuthority.Load()
+	}
+	err := runBandwidthCapacityTx(panel, func(tx *gorm.DB) error {
 		var client model.ClientRecord
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("email = ?", email).First(&client).Error; err != nil {
 			return err

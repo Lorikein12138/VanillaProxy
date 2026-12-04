@@ -457,32 +457,27 @@ func sortedInboundIds[V any](byInbound map[int]V) []int {
 
 // markInboundNodesDirty makes a half-applied client edit unobservable to a node
 // snapshot merge, which skips a node whose config is already flagged dirty.
-func markInboundNodesDirty(inboundIds []int) error {
+func markInboundNodesDirtyTx(tx *gorm.DB, inboundIds []int) error {
 	if len(inboundIds) == 0 {
 		return nil
 	}
 	var nodeIDs []int
 	for _, batch := range chunkInts(inboundIds, sqlInChunk) {
 		var ids []int
-		if err := database.GetDB().Model(&model.Inbound{}).
+		if err := tx.Model(&model.Inbound{}).
 			Where("id IN ? AND node_id IS NOT NULL", batch).
 			Distinct().Pluck("node_id", &ids).Error; err != nil {
 			return err
 		}
 		nodeIDs = append(nodeIDs, ids...)
 	}
-	if len(nodeIDs) == 0 {
-		return nil
-	}
-	return runSerializedTx(func(tx *gorm.DB) error {
-		svc := &NodeService{}
-		for _, id := range nodeIDs {
-			if err := svc.MarkNodeDirtyTx(tx, id); err != nil {
-				return err
-			}
+	svc := &NodeService{}
+	for _, id := range nodeIDs {
+		if err := svc.MarkNodeDirtyTx(tx, id); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func (s *ClientService) fillProtocolDefaults(c *model.Client, ib *model.Inbound) error {
@@ -904,79 +899,80 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 		data := &model.Inbound{Id: ibId, Settings: string(settingsPayload)}
 		applies = append(applies, inboundApply{id: ibId, run: func() (bool, error) {
-			return s.UpdateInboundClient(inboundSvc, data, existing.Email)
+			return s.updateInboundClient(inboundSvc, data, existing.Email, attachedIds)
 		}})
-	}
-	// Each apply marks only its OWN node dirty, so between the first and last
-	// one a merge could resurrect the pre-edit email as a second client.
-	if err := markInboundNodesDirty(attachedIds); err != nil {
-		return false, err
 	}
 	needRestart, applyErr := fanoutInboundApplies(applies)
 	if applyErr != nil {
 		return needRestart, applyErr
 	}
 
-	// UpdateInboundClient renames the record atomically with each inbound's
-	// settings JSON; this direct write only covers records with no inbound left.
-	if updated.Email != existing.Email {
-		// Zero rows when the inbound fan-out above already renamed the record and its history.
-		if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
-			renamed := tx.Model(&model.ClientRecord{}).
-				Where("id = ? AND email = ?", id, existing.Email).
-				Update("email", updated.Email)
-			if renamed.Error != nil || renamed.RowsAffected == 0 {
-				return renamed.Error
+	// The direct writes cover records without an inbound, including proxy-only
+	// owners. Rename, credential updates and enablement share one rollback boundary.
+	if updated.Email != existing.Email || updated.Enable != existing.Enable || len(inboundIds) == 0 {
+		if err := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
+			if updated.Email != existing.Email {
+				// Zero rows when the inbound fan-out already handled the rename.
+				renamed := tx.Model(&model.ClientRecord{}).
+					Where("id = ? AND email = ?", id, existing.Email).
+					Update("email", updated.Email)
+				if renamed.Error != nil {
+					return renamed.Error
+				}
+				if renamed.RowsAffected != 0 {
+					if err := renameClientHistoryTx(tx, existing.Email, updated.Email, clientChangeSourcePanel); err != nil {
+						return err
+					}
+				}
 			}
-			return renameClientHistoryTx(tx, existing.Email, updated.Email, clientChangeSourcePanel)
+			if len(inboundIds) == 0 {
+				merged := *existing
+				applyClientRecordMerge(&merged, updated.ToRecord())
+				keepAliveLegacy, keepAliveRange, keepAliveErr := model.KeepAliveStorage(merged.KeepAlive)
+				if keepAliveErr != nil {
+					return keepAliveErr
+				}
+				if err := tx.Model(&model.ClientRecord{}).
+					Where("id = ?", id).
+					Updates(map[string]any{
+						"sub_id":               merged.SubID,
+						"uuid":                 merged.UUID,
+						"password":             merged.Password,
+						"auth":                 merged.Auth,
+						"secret":               merged.Secret,
+						"flow":                 merged.Flow,
+						"security":             merged.Security,
+						"client_host_rule_ids": model.EncodeClientHostRuleIds(merged.ClientHostRuleIds),
+						"wg_devices":           encodeWireguardDevices(merged.WireguardDevices),
+						"wg_device_limit":      merged.WgDeviceLimit,
+						"wg_private_key":       merged.PrivateKey,
+						"wg_public_key":        merged.PublicKey,
+						"wg_allowed_ips":       merged.AllowedIPs,
+						"wg_pre_shared_key":    merged.PreSharedKey,
+						"wg_keep_alive":        keepAliveLegacy,
+						"wg_keep_alive_range":  keepAliveRange,
+						"limit_ip":             merged.LimitIP,
+						"total_gb":             merged.TotalGB,
+						"expiry_time":          merged.ExpiryTime,
+						"tg_id":                merged.TgID,
+						"comment":              merged.Comment,
+						"reset":                merged.Reset,
+						"reset_day":            merged.ResetDay,
+						"reset_weekday":        merged.ResetWeekday,
+						"reset_max":            merged.ResetMax,
+						"traffic_reset":        merged.TrafficReset,
+						"traffic_reset_day":    merged.TrafficResetDay,
+					}).Error; err != nil {
+					return err
+				}
+				// No inbound left, so UpdateInboundClient never syncs the enforcement row the
+				// renewal and auto-disable loops read (#7160).
+				if err := inboundSvc.UpdateClientStat(tx, existing.Email, merged.ToClient()); err != nil {
+					return err
+				}
+			}
+			return tx.Model(&model.ClientRecord{}).Where("id = ?", id).UpdateColumn("enable", updated.Enable).Error
 		}); err != nil {
-			return needRestart, err
-		}
-	}
-
-	if len(inboundIds) == 0 {
-		merged := *existing
-		applyClientRecordMerge(&merged, updated.ToRecord())
-		keepAliveLegacy, keepAliveRange, keepAliveErr := model.KeepAliveStorage(merged.KeepAlive)
-		if keepAliveErr != nil {
-			return needRestart, keepAliveErr
-		}
-		if err := database.GetDB().Model(&model.ClientRecord{}).
-			Where("id = ?", id).
-			Updates(map[string]any{
-				"sub_id":               merged.SubID,
-				"uuid":                 merged.UUID,
-				"password":             merged.Password,
-				"auth":                 merged.Auth,
-				"secret":               merged.Secret,
-				"flow":                 merged.Flow,
-				"security":             merged.Security,
-				"client_host_rule_ids": model.EncodeClientHostRuleIds(merged.ClientHostRuleIds),
-				"wg_devices":           encodeWireguardDevices(merged.WireguardDevices),
-				"wg_device_limit":      merged.WgDeviceLimit,
-				"wg_private_key":       merged.PrivateKey,
-				"wg_public_key":        merged.PublicKey,
-				"wg_allowed_ips":       merged.AllowedIPs,
-				"wg_pre_shared_key":    merged.PreSharedKey,
-				"wg_keep_alive":        keepAliveLegacy,
-				"wg_keep_alive_range":  keepAliveRange,
-				"limit_ip":             merged.LimitIP,
-				"total_gb":             merged.TotalGB,
-				"expiry_time":          merged.ExpiryTime,
-				"tg_id":                merged.TgID,
-				"comment":              merged.Comment,
-				"reset":                merged.Reset,
-				"reset_day":            merged.ResetDay,
-				"reset_weekday":        merged.ResetWeekday,
-				"reset_max":            merged.ResetMax,
-				"traffic_reset":        merged.TrafficReset,
-				"traffic_reset_day":    merged.TrafficResetDay,
-			}).Error; err != nil {
-			return needRestart, err
-		}
-		// No inbound left, so UpdateInboundClient never syncs the enforcement row the
-		// renewal and auto-disable loops read (#7160).
-		if err := inboundSvc.UpdateClientStat(database.GetDB(), existing.Email, merged.ToClient()); err != nil {
 			return needRestart, err
 		}
 	}
@@ -1033,11 +1029,6 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
-	if err := database.GetDB().Model(&model.ClientRecord{}).
-		Where("id = ?", id).
-		UpdateColumn("enable", updated.Enable).Error; err != nil {
-		return needRestart, err
-	}
 	if updated.Email != existing.Email || updated.Enable != existing.Enable {
 		requestBandwidthProxyOwnerReconcile(id)
 	}
