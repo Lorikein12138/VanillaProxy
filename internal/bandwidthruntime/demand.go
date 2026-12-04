@@ -13,6 +13,8 @@ const (
 	demandProbeRate       = 64_000
 	maxColdBacklog        = 8 * bandwidth.MaxChunkBytes
 	demandProbeApplyLimit = 6 * demandWindow
+	demandReductionApply  = 6 * demandWindow
+	demandReductionSample = 5 * demandWindow
 )
 
 type demandSample struct {
@@ -25,6 +27,7 @@ type demandReduction struct {
 	grant      int64
 	admitted   int64
 	target     int64
+	applied    int64
 	deadline   time.Time
 	retryAfter time.Time
 }
@@ -87,6 +90,19 @@ func (d *clientDemand) observeGrant(now time.Time, rate int64) {
 		d.probeUntil = d.window.Add(3 * demandWindow)
 	} else if rate < d.grant {
 		d.probeUntil = time.Time{}
+	}
+	r := &d.reduction
+	if r.grant > 0 && r.retryAfter.IsZero() && rate < r.grant {
+		if !r.matches(rate) {
+			*r = demandReduction{}
+		} else {
+			if r.applied == 0 {
+				// Start observation at actual application. The transition window
+				// is partial, and the next exchange can be later than the samples.
+				r.deadline = now.Add(demandReductionSample)
+			}
+			r.applied = rate
+		}
 	}
 	d.grant = rate
 	d.current.grant = 0
@@ -182,36 +198,39 @@ func (d *clientDemand) request(now time.Time, capRate, grantRate int64, idle tim
 // A stable offered rate survives the reduction and needs no protection.
 func (d *clientDemand) tryReduction(now time.Time, grant, measured, wanted int64) int64 {
 	r := &d.reduction
-	settled := grant > 0 && d.previous.grant == grant && d.older.grant == grant
+	sameGrant := grant > 0 && d.previous.grant == grant && d.older.grant == grant
+	settled := sameGrant && d.previous.permits > 0 && d.older.permits > 0
 	if !r.retryAfter.IsZero() {
 		restored := grant >= r.grant-r.grant/10
-		if now.Before(r.retryAfter) && (restored || now.Before(r.deadline)) &&
-			!(restored && settled && measured < r.admitted-r.admitted/6) {
+		usageDropped := restored && sameGrant && measured < r.admitted-r.admitted/6
+		if now.Before(r.retryAfter) && (restored || now.Before(r.deadline)) && !usageDropped {
 			return max(wanted, r.grant)
 		}
 		*r = demandReduction{}
 	}
-	if !now.Before(r.deadline) {
-		*r = demandReduction{}
-	}
-	if !settled || d.pending == 0 || measured == 0 {
-		return max(wanted, r.target)
-	}
-	if r.grant > grant {
-		// Only compare a grant near our request. A smaller allocation due to
-		// another node's demand is not a local rate trial.
-		if grant >= r.target-r.target/10 && grant-r.target <= r.target/10 &&
-			measured < r.admitted-r.admitted/6 {
-			r.deadline = d.window.Add(4 * demandWindow)
-			r.retryAfter = d.window.Add(30 * demandWindow)
+	if r.grant > 0 {
+		atReducedRate := r.applied != 0 && grant == r.applied && grant < r.grant
+		if now.Before(r.deadline) && (!atReducedRate || !settled) {
+			return max(wanted, r.target)
+		}
+		if atReducedRate && d.pending > 0 && measured > 0 && measured < r.admitted-r.admitted/6 {
+			// A settled sample can prove the loss. If observation timed out with
+			// continued low admissions, try the previously useful rate once.
+			r.deadline = now.Add(4 * demandWindow)
+			r.retryAfter = now.Add(30 * demandWindow)
 			return max(wanted, r.grant)
 		}
 		*r = demandReduction{}
 	}
-	if r.grant == 0 && wanted < grant-grant/6 {
-		*r = demandReduction{grant: grant, admitted: measured, target: wanted, deadline: d.window.Add(6 * demandWindow)}
+	if settled && d.pending > 0 && wanted < grant-grant/6 {
+		*r = demandReduction{grant: grant, admitted: measured, target: wanted, deadline: now.Add(demandReductionApply)}
 	}
 	return wanted
+}
+
+// A smaller allocation due to another node's demand is not a local rate trial.
+func (r demandReduction) matches(rate int64) bool {
+	return rate >= r.target-r.target/10 && rate-r.target <= r.target/10
 }
 
 func (s demandSample) saturated(rate int64) bool {

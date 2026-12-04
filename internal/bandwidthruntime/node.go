@@ -273,9 +273,10 @@ func (n *Node) withSnapshot(ctx context.Context, _ string, use func(bandwidthexc
 	err := use(bandwidthexchange.Snapshot{Generation: n.generation, Clients: clients})
 	// Snapshot processing can apply a grant. Record the change before another
 	// permit can be counted, without looking up the rate on each permit.
+	appliedAt := n.observeTimeLocked()
 	for clientID, demand := range n.demand {
 		grant, _ := n.leases.Current(clientID)
-		demand.observeGrant(now, grant.BitsPerSecond)
+		demand.observeGrant(appliedAt, grant.BitsPerSecond)
 	}
 	if err != nil {
 		return err

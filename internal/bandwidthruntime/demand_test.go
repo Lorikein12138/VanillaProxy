@@ -367,7 +367,7 @@ func TestRateSensitiveDemandRestoresUsefulGrantBeforeReclaiming(t *testing.T) {
 	var demand clientDemand
 	demand.pending, demand.pendingBytes = 1, 48*1024
 	now := time.Unix(10, 0)
-	grant, requested := int64(initial), int64(initial)
+	grant, requested := initial, initial
 	demand.observeGrant(now, grant)
 	step := func(admitted func(int64) int64) {
 		admitDemandSample(&demand, now, admitted(grant)/2)
@@ -400,6 +400,85 @@ func TestRateSensitiveDemandRestoresUsefulGrantBeforeReclaiming(t *testing.T) {
 		if i >= 4 && (grant < 9*mbps || grant > 12_500_000) {
 			t.Fatalf("fixed 9 Mbps did not release stale recovery in window %d: %d", i+1, grant)
 		}
+	}
+}
+
+func TestSlowPollReductionWaitsForTwoWindowsAfterApplication(t *testing.T) {
+	const high int64 = 100 * mbps
+	const reduced int64 = 56_250_000
+	node := startDemandTestNode(t, NodeConfig{ClientRates: map[string]int64{sharedClient: high}})
+	applyDemandTestGrant(t, node, high)
+	demand := &clientDemand{pending: 1, pendingBytes: 48 * 1024}
+	node.demand[sharedClient] = demand
+	var now time.Time
+	node.now = func() time.Time { return now }
+	at := func(second int64, milliseconds int64) time.Time {
+		return time.Unix(second, int64(time.Millisecond)*milliseconds)
+	}
+	grant, nextGrant := high, high
+	demand.observeGrant(at(5, 0), grant)
+	var requested int64
+	for second := int64(5); second <= 55; second++ {
+		admitDemandSample(demand, at(second, 250), grant*45/100)
+		if second < 9 || second%2 == 0 {
+			continue
+		}
+		now = at(second, 550)
+		if err := node.withSnapshot(t.Context(), "test", func(snapshot bandwidthexchange.Snapshot) error {
+			if len(snapshot.Clients) != 1 {
+				t.Fatalf("poll %d lost active demand: %+v", second, snapshot.Clients)
+			}
+			requested = snapshot.Clients[0].RequestedBitsPerSecond
+			if grant != nextGrant {
+				grant = nextGrant
+				applyDemandTestGrant(t, node, grant)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		nextGrant = requested
+		switch second {
+		case 9, 11, 13:
+			if requested != reduced {
+				t.Fatalf("poll %d requested %d, want to hold trial at %d", second, requested, reduced)
+			}
+		case 15:
+			if requested != high || grant != reduced {
+				t.Fatalf("poll %d requested/applied %d/%d, want recovery %d/%d", second, requested, grant, high, reduced)
+			}
+		case 17:
+			if grant != high {
+				t.Fatalf("poll %d grant %d, want recovered grant %d", second, grant, high)
+			}
+		default:
+			if grant < reduced || requested < reduced {
+				t.Fatalf("subsequent trial compounded the rate cut at poll %d: %d/%d", second, requested, grant)
+			}
+		}
+	}
+}
+
+func TestSnapshotMarksGrantInItsActualWindow(t *testing.T) {
+	const high int64 = 100 * mbps
+	node := startDemandTestNode(t, NodeConfig{ClientRates: map[string]int64{sharedClient: high}})
+	applyDemandTestGrant(t, node, high)
+	demand := &clientDemand{pending: 1, pendingBytes: 48 * 1024}
+	node.demand[sharedClient] = demand
+	window := time.Unix(10, 0)
+	now := window.Add(demandWindow - time.Millisecond)
+	node.now = func() time.Time { return now }
+	demand.observeGrant(window, high)
+	admitDemandSample(demand, window, 45*mbps)
+	if err := node.withSnapshot(t.Context(), "test", func(bandwidthexchange.Snapshot) error {
+		now = window.Add(demandWindow + time.Millisecond)
+		applyDemandTestGrant(t, node, 56_250_000)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !demand.window.Equal(window.Add(demandWindow)) || demand.previous.grant != high || demand.current.grant != 0 {
+		t.Fatalf("grant switch was attributed to the wrong window: %+v", demand)
 	}
 }
 
