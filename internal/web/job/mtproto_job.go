@@ -39,7 +39,8 @@ func (j *MtprotoJob) Run() {
 	}
 
 	mgr := mtproto.GetManager()
-	mgr.Reconcile(desired)
+	// Reconcile logs per-inbound failures. Collect traffic from the instances that remain running.
+	_ = mgr.Reconcile(desired)
 
 	deltas, fronted, onlineEmails := mgr.CollectTraffic()
 	traffics, clientTraffics := rollUpMtprotoTraffic(deltas, fronted, routedTags)

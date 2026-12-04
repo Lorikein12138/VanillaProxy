@@ -5,10 +5,11 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy/wireguard"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
 )
 
 func TestWireGuardPacketBindingAndFlowMarker(t *testing.T) {

@@ -1,6 +1,7 @@
 package bandwidthlease
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -27,7 +28,7 @@ func TestAuthorityStartupHoldoff(t *testing.T) {
 	authority, advance := authorityTestClock()
 	request := Challenge{ClientID: "client", NodeID: "a", IncarnationID: "instance", Nonce: "first", Sequence: 1}
 	advance(Retention - time.Nanosecond)
-	if _, err := authority.Issue(request, 100, Limits{}); err != ErrAuthorityWarmingUp {
+	if _, err := authority.Issue(request, 100, Limits{}); !errors.Is(err, ErrAuthorityWarmingUp) {
 		t.Fatalf("Issue during startup = %v, want %v", err, ErrAuthorityWarmingUp)
 	}
 	advance(time.Nanosecond)
@@ -103,7 +104,7 @@ func TestAuthorityConfirmAppliedReleasesOnlyEarlierReservations(t *testing.T) {
 	if !authority.ConfirmApplied(stop) {
 		t.Fatal("duplicate exact receipt was rejected")
 	}
-	if _, err := authority.Issue(old, 80, limits); err != ErrInvalidLeaseRequest {
+	if _, err := authority.Issue(old, 80, limits); !errors.Is(err, ErrInvalidLeaseRequest) {
 		t.Fatalf("reissuing a released reservation returned %v", err)
 	}
 	peer.Nonce = "second"
@@ -119,8 +120,10 @@ func TestAuthorityConfirmAppliedDoesNotExtendReservation(t *testing.T) {
 	limits := Limits{TotalBitsPerSecond: 100}
 	assertAuthorityGrant(t, authority, grant.Challenge, 100, limits, 100)
 	advance(Retention - time.Nanosecond)
-	if !authority.ConfirmApplied(grant) || !authority.ConfirmApplied(grant) {
-		t.Fatal("live matching receipt was rejected")
+	for range 2 {
+		if !authority.ConfirmApplied(grant) {
+			t.Fatal("live matching receipt was rejected")
+		}
 	}
 	advance(time.Nanosecond)
 	if authority.ConfirmApplied(grant) {
@@ -139,7 +142,7 @@ func TestAuthorityLoweredCapsWaitForOutstandingGrants(t *testing.T) {
 	a.Nonce = "second"
 	a.Sequence++
 	for _, limits := range []Limits{{TotalBitsPerSecond: 70}, {NodeBitsPerSecond: 50}} {
-		if _, err := authority.Issue(a, 10, limits); err != ErrRateReductionPending {
+		if _, err := authority.Issue(a, 10, limits); !errors.Is(err, ErrRateReductionPending) {
 			t.Fatalf("Issue with lowered limits %+v = %v, want %v", limits, err, ErrRateReductionPending)
 		}
 	}
@@ -155,10 +158,10 @@ func TestAuthorityZeroAndInvalidLimits(t *testing.T) {
 	assertAuthorityGrant(t, authority, Challenge{"client", "a", "instance", "second", 2}, 500, Limits{NodeBitsPerSecond: 250}, 250)
 	assertAuthorityGrant(t, authority, Challenge{"client", "a", "replacement", "first", 1}, math.MaxInt64, Limits{}, math.MaxInt64)
 	request := Challenge{"client", "a", "instance", "third", 3}
-	if _, err := authority.Issue(request, 100, Limits{TotalBitsPerSecond: math.MaxInt64}); err != ErrRateReductionPending {
+	if _, err := authority.Issue(request, 100, Limits{TotalBitsPerSecond: math.MaxInt64}); !errors.Is(err, ErrRateReductionPending) {
 		t.Fatalf("Issue with outstanding allocations above int64 range = %v, want %v", err, ErrRateReductionPending)
 	}
-	if _, err := authority.Issue(request, 100, Limits{NodeBitsPerSecond: math.MaxInt64}); err != ErrRateReductionPending {
+	if _, err := authority.Issue(request, 100, Limits{NodeBitsPerSecond: math.MaxInt64}); !errors.Is(err, ErrRateReductionPending) {
 		t.Fatalf("Issue with outstanding node allocations above int64 range = %v, want %v", err, ErrRateReductionPending)
 	}
 	for _, invalid := range []struct {
@@ -173,7 +176,7 @@ func TestAuthorityZeroAndInvalidLimits(t *testing.T) {
 		{a, 10, Limits{TotalBitsPerSecond: -1}},
 		{a, 10, Limits{NodeBitsPerSecond: -1}},
 	} {
-		if _, err := authority.Issue(invalid.request, invalid.requested, invalid.limits); err != ErrInvalidLeaseRequest {
+		if _, err := authority.Issue(invalid.request, invalid.requested, invalid.limits); !errors.Is(err, ErrInvalidLeaseRequest) {
 			t.Fatalf("Issue(%+v) = %v, want %v", invalid, err, ErrInvalidLeaseRequest)
 		}
 	}

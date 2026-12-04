@@ -24,11 +24,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xtls/xray-core/core"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/config"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
-	"github.com/xtls/xray-core/core"
 )
 
 // GetBinaryName returns the Xray binary filename for the current OS and architecture.

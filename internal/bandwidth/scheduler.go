@@ -13,8 +13,10 @@ import (
 // datagram to be charged once, without reserving credit for an unbounded write.
 const MaxChunkBytes = 64 * 1024
 
-const creditPerByte = 8 * int64(time.Second)
-const maxCredit = MaxChunkBytes * creditPerByte
+const (
+	creditPerByte = 8 * int64(time.Second)
+	maxCredit     = MaxChunkBytes * creditPerByte
+)
 
 var (
 	ErrInvalidIdentity = errors.New("bandwidth requires client and node identities")

@@ -360,16 +360,21 @@ func TestExchangeValidatesAllAppliedGrants(t *testing.T) {
 }
 
 func TestExchangeRespectsDeadlineWhileWaitingForResponseBody(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	releaseBody := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprint(w, "{")
 		w.(http.Flusher).Flush()
-		<-r.Context().Done()
+		<-releaseBody
 	}))
-	t.Cleanup(server.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	t.Cleanup(func() {
+		close(releaseBody)
+		server.Close()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 	target := Target{URL: server.URL, NodeID: "node-1", Generation: "gen-1"}
-	if _, err := Exchange(ctx, server.Client(), target, nil); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("stalled exchange = %v; want context deadline", err)
+	if _, err := Exchange(ctx, server.Client(), target, nil); !errors.Is(err, context.DeadlineExceeded) ||
+		!strings.HasPrefix(err.Error(), "invalid bandwidth exchange response: ") {
+		t.Fatalf("stalled exchange = %v; want context deadline while reading the response body", err)
 	}
 }

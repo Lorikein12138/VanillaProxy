@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthruntime"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -24,7 +26,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
-	"gorm.io/gorm"
 )
 
 func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
@@ -41,12 +42,18 @@ func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
 	}
 	marked := fmt.Sprintf(`{"user":"proxy-user","pass":"node-secret","bandwidthClientId":%d}`, peerOwnerID)
 	rows, err := nodeSnapshotProxyBindings([]*model.Inbound{
-		{Id: 21, Tag: "bound-http", Port: 31001, Protocol: model.HTTP, OriginNodeGuid: peerGUID, Enable: true,
-			Settings: `{"users":[` + marked + `]}`},
-		{Id: 22, Tag: "bound-mixed", Port: 31002, Protocol: model.Mixed, OriginNodeGuid: peerGUID, Enable: true,
-			Settings: `{"auth":"password","users":[{"user":"shadowed","pass":"shadowed"}],"accounts":[` + marked + `,{"user":"legacy","pass":"unused"}]}`},
-		{Id: 23, Tag: "bound-vless", Port: 31003, Protocol: model.VLESS, OriginNodeGuid: peerGUID, Enable: true,
-			Settings: `{"clients":[{"email":"` + email + `","id":"` + vlessID + `","enable":true}]}`},
+		{
+			Id: 21, Tag: "bound-http", Port: 31001, Protocol: model.HTTP, OriginNodeGuid: peerGUID, Enable: true,
+			Settings: `{"users":[` + marked + `]}`,
+		},
+		{
+			Id: 22, Tag: "bound-mixed", Port: 31002, Protocol: model.Mixed, OriginNodeGuid: peerGUID, Enable: true,
+			Settings: `{"auth":"password","users":[{"user":"shadowed","pass":"shadowed"}],"accounts":[` + marked + `,{"user":"legacy","pass":"unused"}]}`,
+		},
+		{
+			Id: 23, Tag: "bound-vless", Port: 31003, Protocol: model.VLESS, OriginNodeGuid: peerGUID, Enable: true,
+			Settings: `{"clients":[{"email":"` + email + `","id":"` + vlessID + `","enable":true}]}`,
+		},
 	}, peerGUID)
 	if err != nil {
 		t.Fatal(err)
@@ -145,8 +152,10 @@ func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := sha256.Sum256(peer.Certificate().Raw)
-	node := model.Node{Name: "physical", Scheme: "https", Address: "127.0.0.1", Port: port, BasePath: "/",
-		ApiToken: "test-token", Guid: peerGUID, Enable: true, AllowPrivateAddress: true, TlsVerifyMode: "pin", PinnedCertSha256: hex.EncodeToString(pin[:])}
+	node := model.Node{
+		Name: "physical", Scheme: "https", Address: "127.0.0.1", Port: port, BasePath: "/",
+		ApiToken: "test-token", Guid: peerGUID, Enable: true, AllowPrivateAddress: true, TlsVerifyMode: "pin", PinnedCertSha256: hex.EncodeToString(pin[:]),
+	}
 	if err := db.Create(&node).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -351,8 +360,10 @@ func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
 
 	confirmed := rows[0]
 	confirmed.BandwidthProxyBindings = &[]runtime.BandwidthProxyBinding{late}
-	other := runtime.NodeSnapshotInbound{Inbound: &model.Inbound{Id: 40, Tag: "other-still-present", Protocol: model.VLESS,
-		Port: 31040, Enable: true, OriginNodeGuid: peerGUID, Settings: `{"clients":[]}`}}
+	other := runtime.NodeSnapshotInbound{Inbound: &model.Inbound{
+		Id: 40, Tag: "other-still-present", Protocol: model.VLESS,
+		Port: 31040, Enable: true, OriginNodeGuid: peerGUID, Settings: `{"clients":[]}`,
+	}}
 	rows = []runtime.NodeSnapshotInbound{confirmed, other}
 	publish()
 	merge(fetch(&node))
@@ -426,8 +437,10 @@ func TestRemoteProxyOnlyBandwidthSettingsAndOrphanProtection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Create(&model.RemoteBandwidthProxyBinding{InboundID: inbound.Id, RemoteInboundID: inbound.Id + 100, NodeID: peer.Id, OriginGUID: peer.Guid,
-			Bindings: string(bindings), PolicyActive: true}).Error; err != nil {
+		if err := db.Create(&model.RemoteBandwidthProxyBinding{
+			InboundID: inbound.Id, RemoteInboundID: inbound.Id + 100, NodeID: peer.Id, OriginGUID: peer.Guid,
+			Bindings: string(bindings), PolicyActive: true,
+		}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -507,8 +520,10 @@ func TestRemoteProxyBindingsSurviveReusedMirrorID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mirror := model.Inbound{Tag: "reused-mirror", Enable: true, NodeID: &peer.Id, OriginNodeGuid: peer.Guid, Port: 32320,
-		Protocol: model.HTTP, Settings: `{"accounts":[{"user":"proxy-user","pass":"current-secret"}]}`}
+	mirror := model.Inbound{
+		Tag: "reused-mirror", Enable: true, NodeID: &peer.Id, OriginNodeGuid: peer.Guid, Port: 32320,
+		Protocol: model.HTTP, Settings: `{"accounts":[{"user":"proxy-user","pass":"current-secret"}]}`,
+	}
 	if err := db.Create(&mirror).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -574,9 +589,11 @@ func TestBandwidthInventoryPinsEachRemoteMirrorCredential(t *testing.T) {
 		if nodeID != nil {
 			key = synthNodeGuid(*nodeID)
 		}
-		inbound := model.Inbound{UserId: 1, Protocol: protocol, Enable: true, NodeID: nodeID,
+		inbound := model.Inbound{
+			UserId: 1, Protocol: protocol, Enable: true, NodeID: nodeID,
 			Tag: fmt.Sprintf("pin-%s-%d", key, len(want[key])), Port: 25000 + len(want[key]),
-			Settings: fmt.Sprintf(`{%s"clients":[{"email":%q,"enable":true%s}]}`, serverFields, email, fields)}
+			Settings: fmt.Sprintf(`{%s"clients":[{"email":%q,"enable":true%s}]}`, serverFields, email, fields),
+		}
 		if err := db.Create(&inbound).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -924,8 +941,10 @@ func TestBandwidthInventoryUsesEffectiveCredentialsOfEachEnabledInbound(t *testi
 	}
 	want := make(map[bandwidthexchange.PolicyBinding]bool)
 	for i, binding := range bindings {
-		inbound := model.Inbound{Tag: fmt.Sprintf("identity-%d", i), Port: 20000 + i, Enable: !binding.disabled,
-			Protocol: binding.protocol, Settings: binding.settings}
+		inbound := model.Inbound{
+			Tag: fmt.Sprintf("identity-%d", i), Port: 20000 + i, Enable: !binding.disabled,
+			Protocol: binding.protocol, Settings: binding.settings,
+		}
 		if err := db.Create(&inbound).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -962,8 +981,10 @@ func TestBandwidthInventoryUsesEffectiveCredentialsOfEachEnabledInbound(t *testi
 	if err := db.Model(&client).UpdateColumn("enable", false).Error; err != nil {
 		t.Fatal(err)
 	}
-	routed := model.Inbound{Tag: "routed-mtproto", Port: 20030, Enable: true, Protocol: model.MTProto,
-		Settings: settings(`{"routeThroughXray":true,"clients":[{"email":%q,"secret":"ee%s6578616d706c652e74657374"}]}`, other.Email, mtgKey)}
+	routed := model.Inbound{
+		Tag: "routed-mtproto", Port: 20030, Enable: true, Protocol: model.MTProto,
+		Settings: settings(`{"routeThroughXray":true,"clients":[{"email":%q,"secret":"ee%s6578616d706c652e74657374"}]}`, other.Email, mtgKey),
+	}
 	if err := db.Create(&routed).Error; err != nil {
 		t.Fatal(err)
 	}

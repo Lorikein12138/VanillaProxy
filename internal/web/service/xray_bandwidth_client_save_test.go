@@ -16,8 +16,10 @@ func TestBandwidthClientMutationRollsBackUnknownAccount(t *testing.T) {
 	setupBandwidthSaveNode(t)
 	inbounds := &InboundService{}
 	clients := &ClientService{}
-	inbound := &model.Inbound{Tag: "client-mutation", Port: 40493, Enable: true, Protocol: model.VLESS,
-		Settings: `{"decryption":"none","clients":[]}`}
+	inbound := &model.Inbound{
+		Tag: "client-mutation", Port: 40493, Enable: true, Protocol: model.VLESS,
+		Settings: `{"decryption":"none","clients":[]}`,
+	}
 	if _, _, err := inbounds.AddInbound(inbound); err != nil {
 		t.Fatal(err)
 	}

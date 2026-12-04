@@ -839,9 +839,7 @@ func TestNodeStaleEnable_LiftedOffInSettings(t *testing.T) {
 	}
 }
 
-// The tick whose push just landed freezes only the lifecycle merge: adoption,
-// new client rows and traffic accumulation must keep working (#6228).
-func TestNodeJustPushed_FreezesLifecycleOnly(t *testing.T) {
+func TestNodeJustPushed_CountsKnownTrafficAndDefersAdoption(t *testing.T) {
 	db := initTrafficTestDB(t)
 	createNodeInbound(t, db, 1, "n1-in", 41001)
 	svc := &InboundService{}
@@ -879,8 +877,19 @@ func TestNodeJustPushed_FreezesLifecycleOnly(t *testing.T) {
 	if got.Up != 10 || got.Down != 10 {
 		t.Fatalf("just-pushed tick dropped this tick's traffic: up=%d down=%d, want 10/10", got.Up, got.Down)
 	}
-	if row := readTraffic(t, db, fresh); row.Email != fresh {
-		t.Fatalf("just-pushed tick skipped adoption of a new client: %+v", row)
+	var freshRows int64
+	if err := db.Model(xray.ClientTraffic{}).Where("email = ?", fresh).Count(&freshRows).Error; err != nil {
+		t.Fatalf("count unconfirmed client rows: %v", err)
+	}
+	if freshRows != 0 {
+		t.Fatalf("just-pushed tick adopted an unconfirmed client: %d rows", freshRows)
+	}
+
+	if _, err := svc.setRemoteTrafficLocked(1, snap, false, false); err != nil {
+		t.Fatalf("authoritative sync: %v", err)
+	}
+	if row := readTraffic(t, db, fresh); row.Email != fresh || row.ExpiryTime != lateAbs || !row.Enable {
+		t.Fatalf("authoritative tick did not adopt the new client: %+v", row)
 	}
 }
 

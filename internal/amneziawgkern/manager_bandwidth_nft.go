@@ -169,7 +169,7 @@ func ownedBandwidthNATHandle(raw string, id int, name string, nat bandwidthNAT, 
 			if json.Unmarshal(object, &header) != nil {
 				return 0, conflict
 			}
-			if header.Family != "ip" || (header.Table != table && !(kind == "table" && header.Name == table)) {
+			if header.Family != "ip" || (header.Table != table && (kind != "table" || header.Name != table)) {
 				continue
 			}
 			var fields map[string]json.RawMessage

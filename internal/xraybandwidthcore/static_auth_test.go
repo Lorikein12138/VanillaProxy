@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/xtls/xray-core/app/proxyman"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
@@ -27,6 +26,8 @@ import (
 	"github.com/xtls/xray-core/proxy/socks"
 	socksclient "golang.org/x/net/proxy"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 )
 
 const (
@@ -561,19 +562,26 @@ func TestManagedStaticAndSS2022RejectInvalidConfig(t *testing.T) {
 		{
 			"SS2022 multi unsupported network",
 			&ss2022.MultiUserServerConfig{Network: []xnet.Network{xnet.Network_UNIX}},
-			ManagedInboundTags{Shadowsocks2022Multi: []string{authTestTag}}, "TCP or UDP network",
+			ManagedInboundTags{Shadowsocks2022Multi: []string{authTestTag}},
+			"TCP or UDP network",
 		},
 		{
 			"SS2022 multi repeated key",
-			&ss2022.MultiUserServerConfig{Method: ss2022.MethodAES128GCM, Key: authTestMaster, Network: networks,
-				Users: []*protocol.User{multiUser("one", authTestUserKey), multiUser("two", authTestUserKey)}},
-			ManagedInboundTags{Shadowsocks2022Multi: []string{authTestTag}}, "duplicate Shadowsocks 2022",
+			&ss2022.MultiUserServerConfig{
+				Method: ss2022.MethodAES128GCM, Key: authTestMaster, Network: networks,
+				Users: []*protocol.User{multiUser("one", authTestUserKey), multiUser("two", authTestUserKey)},
+			},
+			ManagedInboundTags{Shadowsocks2022Multi: []string{authTestTag}},
+			"duplicate Shadowsocks 2022",
 		},
 		{
 			"SS2022 multi shared server key",
-			&ss2022.MultiUserServerConfig{Method: ss2022.MethodAES128GCM, Key: authTestMaster, Network: networks,
-				Users: []*protocol.User{multiUser(authTestUser, authTestMaster)}},
-			ManagedInboundTags{Shadowsocks2022Multi: []string{authTestTag}}, "distinct from the server key",
+			&ss2022.MultiUserServerConfig{
+				Method: ss2022.MethodAES128GCM, Key: authTestMaster, Network: networks,
+				Users: []*protocol.User{multiUser(authTestUser, authTestMaster)},
+			},
+			ManagedInboundTags{Shadowsocks2022Multi: []string{authTestTag}},
+			"distinct from the server key",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

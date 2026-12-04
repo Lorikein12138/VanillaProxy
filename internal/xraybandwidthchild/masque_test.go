@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 	"github.com/xtls/xray-core/common/protocol"
 	xserial "github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
@@ -16,6 +15,8 @@ import (
 	"github.com/xtls/xray-core/infra/conf/serial"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/masque"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
 )
 
 const (

@@ -147,7 +147,8 @@ func (s *InboundService) resetAllMtprotoQuotas() {
 	if err != nil {
 		return
 	}
-	mgr.Reconcile(desired)
+	// Reconcile logs per-inbound failures. Continue resetting quotas for the running instances.
+	_ = mgr.Reconcile(desired)
 	for _, inst := range desired {
 		for _, sec := range inst.Secrets {
 			mgr.ResetQuota(sec.Name)

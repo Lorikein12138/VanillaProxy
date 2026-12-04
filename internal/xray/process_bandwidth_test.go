@@ -15,9 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/core"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
-	"github.com/xtls/xray-core/core"
 )
 
 func init() {

@@ -10,15 +10,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/op/go-logging"
+	"github.com/robfig/cron/v3"
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
-	"github.com/op/go-logging"
-	"github.com/robfig/cron/v3"
-	"gorm.io/gorm"
 )
 
 type bandwidthTestWebServer struct {

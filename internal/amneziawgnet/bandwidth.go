@@ -283,7 +283,8 @@ func (b *tunBandwidth) run(t *stackTun, id string, lane *bandwidthLane, upload b
 			if (id != "" && b.wait(b.ctx, id, view.Size()) != nil) || b.ctx.Err() != nil {
 				view.Release()
 			} else if upload {
-				t.inject(view.AsSlice()[0]>>4, buffer.MakeWithView(view))
+				// enqueue validates the IP version, and inject releases the payload.
+				_ = t.inject(view.AsSlice()[0]>>4, buffer.MakeWithView(view))
 			} else {
 				// The ready queue can hold every outstanding device slot.
 				b.ready <- approvedPacket{view: view, lane: lane}

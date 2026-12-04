@@ -284,11 +284,11 @@ func (l *Local) UpdateInbound(ctx context.Context, oldIb, newIb *model.Inbound) 
 		}
 		kernelErr := l.reconcileBandwidthKernel(oldIb, newIb)
 		if oldIb.Protocol != model.MTProto && newIb.Protocol != model.MTProto {
-			l.reconcileBandwidthInbound()
+			_ = l.reconcileBandwidthInbound() // No inbounds: only schedule the regular reconcile.
 			return kernelErr
 		}
 		if oldIb.Protocol != newIb.Protocol {
-			l.reconcileBandwidthInbound()
+			_ = l.reconcileBandwidthInbound() // Kernel reconciliation already ran above.
 		}
 		if kernelErr != nil {
 			return kernelErr

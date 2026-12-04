@@ -109,13 +109,15 @@ func TestManagedLegacyRejectsUnsafeConfig(t *testing.T) {
 		{"empty Trojan password", &trojan.ServerConfig{Users: []*protocol.User{trojanUser("test", "")}}, ManagedInboundTags{Trojan: []string{"test"}}, "invalid trojan credentials"},
 		{
 			"wrong account type", &vmessinbound.Config{User: []*protocol.User{trojanUser("test", "test-password")}},
-			ManagedInboundTags{VMess: []string{"test"}}, "requires native vmess credentials",
+			ManagedInboundTags{VMess: []string{"test"}},
+			"requires native vmess credentials",
 		},
 		{
 			"unsupported Shadowsocks cipher", &shadowsocks.ServerConfig{Users: []*protocol.User{{
 				Email: "test", Account: serial.ToTypedMessage(&shadowsocks.Account{Password: "test-password", CipherType: shadowsocks.CipherType_UNKNOWN}),
 			}}},
-			ManagedInboundTags{Shadowsocks: []string{"test"}}, "invalid shadowsocks credentials",
+			ManagedInboundTags{Shadowsocks: []string{"test"}},
+			"invalid shadowsocks credentials",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

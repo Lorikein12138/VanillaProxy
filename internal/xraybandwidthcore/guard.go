@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidth"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
@@ -38,14 +37,18 @@ import (
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidth"
 )
 
-type managedInboundsKey struct{}
-type managedInbound struct {
-	proxy    proto.Message
-	hysteria *hysteriaListenConfig
-	vision   bool
-}
+type (
+	managedInboundsKey struct{}
+	managedInbound     struct {
+		proxy    proto.Message
+		hysteria *hysteriaListenConfig
+		vision   bool
+	}
+)
 type managedInboundConfigs map[string]managedInbound
 
 func init() {

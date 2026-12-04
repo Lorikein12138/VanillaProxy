@@ -58,7 +58,8 @@ func TestAutomaticAuthorityRequiresConfirmedSharedPolicy(t *testing.T) {
 	hysteriaCredential := bandwidthexchange.CredentialFingerprint("hysteria", "hysteria-test-credential")
 	var expectedVLESS atomic.Value
 	expectedVLESS.Store(firstCredential)
-	row := BandwidthAccount{ID: id, Email: "new@example.test",
+	row := BandwidthAccount{
+		ID: id, Email: "new@example.test",
 		Attachments: map[string]BandwidthAttachment{
 			firstBandwidthKey: testBandwidthAttachment("vless", firstCredential), secondBandwidthKey: testBandwidthAttachment("hysteria", hysteriaCredential),
 		},
@@ -243,7 +244,8 @@ func TestAutomaticAuthorityLegacyFallbackAndNodeOnlyPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	attachment := testBandwidthAttachment("vless", bandwidthexchange.CredentialFingerprint("vless", "legacy-test-credential"))
-	legacy := BandwidthAccount{ID: 21, Email: "old@example.test",
+	legacy := BandwidthAccount{
+		ID: 21, Email: "old@example.test",
 		Attachments: map[string]BandwidthAttachment{firstBandwidthKey: attachment, secondBandwidthKey: attachment},
 		Policy:      ClientBandwidthPolicy{NodeBitsPerSecond: map[string]int64{firstBandwidthKey: 0}},
 	}
@@ -289,11 +291,13 @@ func TestAutomaticAuthorityRequiresEveryPeerToConfirmExactGenericBindings(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := BandwidthAccount{ID: id, Email: "multi@example.test", Policy: ClientBandwidthPolicy{TotalBitsPerSecond: 500},
+	row := BandwidthAccount{
+		ID: id, Email: "multi@example.test", Policy: ClientBandwidthPolicy{TotalBitsPerSecond: 500},
 		Attachments: map[string]BandwidthAttachment{
 			firstBandwidthKey:  {Bindings: []bandwidthexchange.PolicyBinding{tuicKey}},
 			secondBandwidthKey: {Bindings: []bandwidthexchange.PolicyBinding{secondKey, firstKey, secondKey}},
-		}}
+		},
+	}
 	plan, err := auto.enrollment(row)
 	if err != nil || !plan.available || len(plan.peers[nodeB].account.Bindings) != 2 {
 		t.Fatalf("generic enrollment: %+v, %v", plan, err)

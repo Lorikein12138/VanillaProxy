@@ -8,9 +8,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
-	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
 	"github.com/xtls/xray-core/app/commander"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/router"
@@ -21,6 +18,10 @@ import (
 	"github.com/xtls/xray-core/proxy/loopback"
 	"github.com/xtls/xray-core/proxy/socks"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
+	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
 )
 
 func validateInboundCoverage(config *core.Config, bound bindings) error {
@@ -146,7 +147,7 @@ func bindSidecarRelays(config *core.Config, bound bindings, relays map[string]la
 		accounts := make(map[string]string, len(relay.Accounts))
 		clients := make(map[string]boundClient, len(relay.Accounts))
 		for email, id := range relay.Accounts {
-			if !validSidecarIdentity(email, 255) || (!validSidecarIdentity(id, 256) && !(relay.Automatic && id == "")) {
+			if !validSidecarIdentity(email, 255) || (!validSidecarIdentity(id, 256) && (!relay.Automatic || id != "")) {
 				return errors.New("invalid metered Xray sidecar account")
 			}
 			accounts[email] = relay.Password

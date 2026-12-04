@@ -233,8 +233,10 @@ func TestBandwidthManagedRuntimeIsolatesStoredInbounds(t *testing.T) {
 	if _, _, err := service.AddInbound(legacyHTTP); err == nil || !strings.Contains(err.Error(), "username/password authentication") {
 		t.Fatalf("save must reject new anonymous HTTP inbound: %v", err)
 	}
-	legacyTransport := &model.Inbound{Tag: "legacy-transport", Listen: "127.0.0.1", Port: reserveTCP(), Protocol: model.VLESS, Enable: true,
-		StreamSettings: `{"network":"kcp"}`, Settings: `{"decryption":"none","clients":[]}`}
+	legacyTransport := &model.Inbound{
+		Tag: "legacy-transport", Listen: "127.0.0.1", Port: reserveTCP(), Protocol: model.VLESS, Enable: true,
+		StreamSettings: `{"network":"kcp"}`, Settings: `{"decryption":"none","clients":[]}`,
+	}
 	for _, inbound := range []*model.Inbound{legacyHTTP, legacyTransport} {
 		if err := database.GetDB().Create(inbound).Error; err != nil {
 			t.Fatal(err)
@@ -276,8 +278,10 @@ func TestBandwidthManagedRuntimeIsolatesNativeInboundErrors(t *testing.T) {
 	setupConflictDB(t)
 	panel := setupBandwidthSaveNode(t)
 	release, reserveTCP, _ := reserveBandwidthChildTestPorts(t)
-	valid := xray.InboundConfig{Tag: "valid-vless", Port: reserveTCP(), Listen: json_util.RawMessage(`"127.0.0.1"`), Protocol: "vless",
-		Settings: json_util.RawMessage(`{"decryption":"none","clients":[{"id":"00000000-0000-4000-8000-000000000001","email":"peer"}]}`)}
+	valid := xray.InboundConfig{
+		Tag: "valid-vless", Port: reserveTCP(), Listen: json_util.RawMessage(`"127.0.0.1"`), Protocol: "vless",
+		Settings: json_util.RawMessage(`{"decryption":"none","clients":[{"id":"00000000-0000-4000-8000-000000000001","email":"peer"}]}`),
+	}
 	badSniffing := valid
 	badSniffing.Tag, badSniffing.Port = "legacy-sniffing", reserveTCP()
 	badSniffing.Sniffing = json_util.RawMessage(`{"enabled":true,"destOverride":["bogus-sniffing-protocol"]}`)

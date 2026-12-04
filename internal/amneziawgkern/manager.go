@@ -363,7 +363,7 @@ func (m *Manager) verifyLiveInterfaceKey(name, config string, allowKeyless bool)
 	if err != nil {
 		return fmt.Errorf("amneziawgkern: refusing to manage %s: cannot verify live AmneziaWG interface: %w", name, err)
 	}
-	if got = strings.TrimSpace(got); got != want && !(allowKeyless && (got == "(none)" || got == "")) {
+	if got = strings.TrimSpace(got); got != want && (!allowKeyless || (got != "(none)" && got != "")) {
 		return fmt.Errorf("amneziawgkern: refusing to manage %s: live interface key does not match its owned config", name)
 	}
 	return nil

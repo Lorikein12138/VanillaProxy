@@ -21,15 +21,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/common/platform"
+	"github.com/xtls/xray-core/proxy/masque"
+	"github.com/xtls/xray-core/proxy/wireguard"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild"
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
-	"github.com/xtls/xray-core/common/platform"
-	"github.com/xtls/xray-core/proxy/masque"
-	"github.com/xtls/xray-core/proxy/wireguard"
 )
 
 func TestGeneratedBandwidthConfigStartsPrivateChild(t *testing.T) {
@@ -185,14 +186,18 @@ func TestGeneratedBandwidthPacketGates(t *testing.T) {
 		gate    string
 	}{
 		{
-			model.Inbound{Tag: "masque", Protocol: model.MASQUE, StreamSettings: bandwidthChildTestTLSStream(t, "masque"),
-				Settings: `{"address":["10.19.10.1/24"],"clients":[{"email":"peer","password":"secret"}]}`},
+			model.Inbound{
+				Tag: "masque", Protocol: model.MASQUE, StreamSettings: bandwidthChildTestTLSStream(t, "masque"),
+				Settings: `{"address":["10.19.10.1/24"],"clients":[{"email":"peer","password":"secret"}]}`,
+			},
 			masquePatched, "MASQUE",
 		},
 		{
-			model.Inbound{Tag: "wireguard", Protocol: model.WireGuard,
+			model.Inbound{
+				Tag: "wireguard", Protocol: model.WireGuard,
 				Settings: `{"address":["10.19.11.1/24"],"secretKey":"` + strings.Repeat("ab", 32) +
-					`","clients":[{"enable":true,"email":"peer","publicKey":"` + strings.Repeat("cd", 32) + `","allowedIPs":["10.19.11.2/32"]}]}`},
+					`","clients":[{"enable":true,"email":"peer","publicKey":"` + strings.Repeat("cd", 32) + `","allowedIPs":["10.19.11.2/32"]}]}`,
+			},
 			wireGuardPatched, "WireGuard",
 		},
 	} {

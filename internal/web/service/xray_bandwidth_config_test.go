@@ -13,8 +13,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
 )
 
-const bandwidthTestVLESS = `{"decryption":"none","clients":[{"id":"00000000-0000-4000-8000-000000000001","email":"Shared@Example.com"}]}`
-const bandwidthTestREALITY = `"realitySettings":{"target":"cover.test:443","serverNames":["cover.test"],"privateKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","shortIds":["01020304"]}`
+const (
+	bandwidthTestVLESS   = `{"decryption":"none","clients":[{"id":"00000000-0000-4000-8000-000000000001","email":"Shared@Example.com"}]}`
+	bandwidthTestREALITY = `"realitySettings":{"target":"cover.test:443","serverNames":["cover.test"],"privateKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","shortIds":["01020304"]}`
+)
 
 func TestAutomaticBandwidthXrayPolicyChangesBindingsAndDeniesMissingAccounts(t *testing.T) {
 	const email = "Shared@Example.com"
@@ -34,22 +36,34 @@ func TestAutomaticBandwidthXrayPolicyChangesBindingsAndDeniesMissingAccounts(t *
 		omitWhenDenied                   bool
 	}{
 		{"VLESS", "vless", bandwidthTestVLESS, "", "vless", uuid, uuid, rotatedUUID, false},
-		{"Hysteria", "hysteria", `{"version":2,"users":[{"email":"ignored","auth":"unused"}],"clients":[{"email":"` + email + `","auth":"secret"}]}`,
-			`{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2}}`, "hysteria", "secret", "secret", newPassword, false},
+		{
+			"Hysteria", "hysteria", `{"version":2,"users":[{"email":"ignored","auth":"unused"}],"clients":[{"email":"` + email + `","auth":"secret"}]}`,
+			`{"network":"hysteria","security":"tls","hysteriaSettings":{"version":2}}`, "hysteria", "secret", "secret", newPassword, false,
+		},
 		{"VMess", "vmess", `{"clients":[{"email":"` + email + `","id":"` + uuid + `"}]}`, "", "vmess", uuid, uuid, rotatedUUID, false},
 		{"Trojan", "trojan", `{"clients":[{"email":"` + email + `","password":"secret"}]}`, "", "trojan", "secret", "secret", newPassword, false},
-		{"Shadowsocks", "shadowsocks", `{"method":"aes-128-gcm","clients":[{"email":"` + email + `","method":"aead_aes_128_gcm","password":"secret"}]}`,
-			"", "shadowsocks", bandwidthexchange.CredentialParts("aes-128-gcm", "secret"), "secret", newPassword, false},
-		{"SS2022", "shadowsocks", `{"method":"2022-blake3-aes-128-gcm","email":"` + email + `","password":"` + masterKey + `","clients":[{"email":"` + email + `","password":"` + userKey + `"}]}`,
-			"", "shadowsocks-2022", bandwidthexchange.CredentialParts("2022-blake3-aes-128-gcm", repeat("\x01", 16), repeat("\x02", 16)), userKey, rotatedKey, true},
-		{"MASQUE", "masque", `{"address":["10.0.0.1/24"],"clients":[{"email":"` + email + `","pass":"secret"}]}`,
-			`{"network":"masque","security":"tls"}`, "masque", "secret", "secret", newPassword, false},
-		{"WireGuard", "wireguard", `{"secretKey":"` + repeat("ab", 32) + `","peers":[{"email":"` + email + `","publicKey":"` + repeat("BC", 32) + `","preSharedKey":"` + sharedPSK + `","allowedIPs":["10.0.0.2/32"]}]}`,
-			"", "wireguard", bandwidthexchange.CredentialParts(repeat("bc", 32), "07"+repeat("00", 31)), sharedPSK, rotatedPSK, false},
+		{
+			"Shadowsocks", "shadowsocks", `{"method":"aes-128-gcm","clients":[{"email":"` + email + `","method":"aead_aes_128_gcm","password":"secret"}]}`,
+			"", "shadowsocks", bandwidthexchange.CredentialParts("aes-128-gcm", "secret"), "secret", newPassword, false,
+		},
+		{
+			"SS2022", "shadowsocks", `{"method":"2022-blake3-aes-128-gcm","email":"` + email + `","password":"` + masterKey + `","clients":[{"email":"` + email + `","password":"` + userKey + `"}]}`,
+			"", "shadowsocks-2022", bandwidthexchange.CredentialParts("2022-blake3-aes-128-gcm", repeat("\x01", 16), repeat("\x02", 16)), userKey, rotatedKey, true,
+		},
+		{
+			"MASQUE", "masque", `{"address":["10.0.0.1/24"],"clients":[{"email":"` + email + `","pass":"secret"}]}`,
+			`{"network":"masque","security":"tls"}`, "masque", "secret", "secret", newPassword, false,
+		},
+		{
+			"WireGuard", "wireguard", `{"secretKey":"` + repeat("ab", 32) + `","peers":[{"email":"` + email + `","publicKey":"` + repeat("BC", 32) + `","preSharedKey":"` + sharedPSK + `","allowedIPs":["10.0.0.2/32"]}]}`,
+			"", "wireguard", bandwidthexchange.CredentialParts(repeat("bc", 32), "07"+repeat("00", 31)), sharedPSK, rotatedPSK, false,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			inbound := xray.InboundConfig{PanelGenerated: true, Tag: "data", Port: 12345, Protocol: test.protocol,
-				Settings: json_util.RawMessage(test.settings), StreamSettings: json_util.RawMessage(test.stream)}
+			inbound := xray.InboundConfig{
+				PanelGenerated: true, Tag: "data", Port: 12345, Protocol: test.protocol,
+				Settings: json_util.RawMessage(test.settings), StreamSettings: json_util.RawMessage(test.stream),
+			}
 			config := &xray.Config{InboundConfigs: []xray.InboundConfig{inbound}}
 			legacy := func(string) (string, bool) { return "static-id", true }
 			fingerprint := bandwidthexchange.CredentialFingerprint(test.wireProtocol, test.credential)
@@ -143,10 +157,14 @@ func TestPrepareBandwidthXrayConfigNativeAccounts(t *testing.T) {
 
 func TestBandwidthMarkedProxyAccountsRequireAutomaticOwnership(t *testing.T) {
 	config := &xray.Config{InboundConfigs: []xray.InboundConfig{
-		{PanelGenerated: true, Tag: "http", Protocol: "http", Port: 20101,
-			Settings: json_util.RawMessage(`{"allowTransparent":true,"accounts":[{"user":"mapped","pass":"secret","bandwidthClientId":1}]}`)},
-		{PanelGenerated: true, Tag: "mixed", Protocol: "mixed", Port: 20102,
-			Settings: json_util.RawMessage(`{"auth":"password","accounts":[{"user":"mapped","pass":"secret","bandwidthClientId":2},{"user":"legacy","pass":"password"}]}`)},
+		{
+			PanelGenerated: true, Tag: "http", Protocol: "http", Port: 20101,
+			Settings: json_util.RawMessage(`{"allowTransparent":true,"accounts":[{"user":"mapped","pass":"secret","bandwidthClientId":1}]}`),
+		},
+		{
+			PanelGenerated: true, Tag: "mixed", Protocol: "mixed", Port: 20102,
+			Settings: json_util.RawMessage(`{"auth":"password","accounts":[{"user":"mapped","pass":"secret","bandwidthClientId":2},{"user":"legacy","pass":"password"}]}`),
+		},
 	}}
 	prepared, bindings, err := prepareBandwidthXrayConfig(true, config, func(user string) (string, bool) {
 		if user == "mapped" {

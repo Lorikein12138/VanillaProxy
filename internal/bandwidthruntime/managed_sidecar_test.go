@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/proxy"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
-	"golang.org/x/net/proxy"
 )
 
 func TestManagedSidecarsUsePrivateChildWithoutDoubleCharging(t *testing.T) {

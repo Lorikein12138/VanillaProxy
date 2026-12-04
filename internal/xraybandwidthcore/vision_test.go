@@ -118,8 +118,10 @@ func TestManagedVLESSREALITYVisionEncryptionRejectsWrongCredentials(t *testing.T
 	}
 }
 
-const visionTestUUID = "e42a4e08-1ba4-40bc-9251-13acd2d8139b"
-const visionExemptUUID = "80d0ff86-4f9f-4b74-9ea9-666c8cae37cc"
+const (
+	visionTestUUID   = "e42a4e08-1ba4-40bc-9251-13acd2d8139b"
+	visionExemptUUID = "80d0ff86-4f9f-4b74-9ea9-666c8cae37cc"
+)
 
 func TestManagedVLESSVisionTLSExemptAccountXUDP(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

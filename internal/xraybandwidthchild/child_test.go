@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
-	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
@@ -28,6 +26,9 @@ import (
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/encoding"
 	"github.com/xtls/xray-core/proxy/vmess"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
+	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
 )
 
 const (

@@ -157,7 +157,8 @@ func startAutomaticAuthority(cfg *PanelConfig, reader PolicyReader, client *http
 	}
 	standard, ok := transport.(*http.Transport)
 	if !ok || standard == nil || (standard.TLSClientConfig != nil && standard.TLSClientConfig.InsecureSkipVerify) ||
-		standard.DialTLS != nil || standard.DialTLSContext != nil {
+		standard.DialTLSContext != nil ||
+		standard.DialTLS != nil { //nolint:staticcheck // net/http still honours this legacy dialer, which can bypass TLS verification.
 		return nil, errors.New("automatic bandwidth requires transport TLS verification")
 	}
 	return &automaticAuthority{

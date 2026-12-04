@@ -50,8 +50,10 @@ const maxRemoteResponseBytes = 64 << 20 // 64 MiB
 const errBodyDiagBytes = 8 << 10 // 8 KiB
 
 // errRemoteResponseTooLarge is returned when a node response exceeds the cap.
-var errRemoteResponseTooLarge = errors.New("remote response exceeds size limit")
-var errPrivateSnapshotRedirect = errors.New("private node snapshot redirected")
+var (
+	errRemoteResponseTooLarge  = errors.New("remote response exceeds size limit")
+	errPrivateSnapshotRedirect = errors.New("private node snapshot redirected")
+)
 
 var errRemoteInboundNotFound = errors.New("remote inbound not found")
 
