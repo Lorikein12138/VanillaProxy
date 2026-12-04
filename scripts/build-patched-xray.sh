@@ -20,15 +20,15 @@ done
 
 module=github.com/xtls/xray-core
 version=v1.260327.1-0.20261109052709-676eaf66f8f0
-project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 [ -f "$project_dir/patches/xray-core-hysteria-udp.patch" ] || fail 'required Hysteria UDP patch is missing'
-temp_root=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
+temp_root=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
 work_dir=$(mktemp -d "$temp_root/vanillaproxy-xray.XXXXXXXXXX")
 
 cleanup() {
     case "$work_dir" in "$temp_root"/vanillaproxy-xray.*) ;; *) return 1 ;; esac
     [ -d "$work_dir" ] && [ ! -L "$work_dir" ] || return 1
-    [ "$(CDPATH= cd -- "$work_dir" && pwd -P)" = "$work_dir" ] || return 1
+    [ "$(CDPATH='' cd -- "$work_dir" && pwd -P)" = "$work_dir" ] || return 1
     links=$(PATH="/usr/bin:$PATH" find "$work_dir" -type l -print)
     [ -z "$links" ] || return 1
     rm -rf -- "$work_dir"

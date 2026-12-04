@@ -12,5 +12,5 @@ func bootTimeNow() (time.Time, error) {
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &elapsed); err != nil {
 		return time.Time{}, err
 	}
-	return time.Unix(int64(elapsed.Sec), int64(elapsed.Nsec)), nil
+	return time.Unix(elapsed.Unix()), nil
 }

@@ -11,14 +11,14 @@ case "$1" in
     *) echo "build-mtg-multi: unsupported platform '$1'" >&2; exit 1 ;;
 esac
 
-project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-output=$(CDPATH= cd -- "$(dirname -- "$2")" && pwd)/$(basename -- "$2")
-temp_root=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
+project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+output=$(CDPATH='' cd -- "$(dirname -- "$2")" && pwd)/$(basename -- "$2")
+temp_root=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
 source_dir=$(mktemp -d "$temp_root/vanillaproxy-mtg-multi.XXXXXXXXXX")
 cleanup() {
     case "$source_dir" in "$temp_root"/vanillaproxy-mtg-multi.*) ;; *) return 1 ;; esac
     [ -d "$source_dir" ] && [ ! -L "$source_dir" ] || return 1
-    [ "$(CDPATH= cd -- "$source_dir" && pwd -P)" = "$source_dir" ] || return 1
+    [ "$(CDPATH='' cd -- "$source_dir" && pwd -P)" = "$source_dir" ] || return 1
     cd -- "$temp_root"
     rm -rf -- "$source_dir"
 }
@@ -42,6 +42,6 @@ cp "$project_dir/internal/xraybandwidthchild/launch/ready.go" internal/vanillala
 export CGO_ENABLED=0 GOOS=linux GOARCH GOARM
 export GOENV=off GOWORK=off GOTOOLCHAIN=go1.27.4
 export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
-export GOFLAGS= GOPRIVATE= GONOPROXY= GONOSUMDB= GOINSECURE=
+export GOFLAGS='' GOPRIVATE='' GONOPROXY='' GONOSUMDB='' GOINSECURE=''
 go build -trimpath -mod=readonly -buildvcs=false \
     -ldflags "-s -w -X main.version=${version}+vanilla.${commit}" -o "$output" .

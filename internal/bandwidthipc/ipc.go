@@ -81,7 +81,8 @@ func listen(gate Gate, window time.Duration) (*Server, error) {
 	if _, err := rand.Read(secret[:]); err != nil {
 		return nil, fmt.Errorf("bandwidth ipc: create capability: %w", err)
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(context.Background(), "tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("bandwidth ipc: listen: %w", err)
 	}
@@ -178,7 +179,7 @@ func (s *Server) servePermit(w http.ResponseWriter, r *http.Request) {
 		// The gate already charged the bytes, even if the local timer just fired.
 		w.Header().Set(permitProof, authenticate(s.secret, "permit", body))
 		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) == errPermitWindowElapsed:
+	case errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), errPermitWindowElapsed):
 		w.Header().Set(permitProof, authenticate(s.secret, "pending", body))
 		w.WriteHeader(http.StatusAccepted)
 	default:

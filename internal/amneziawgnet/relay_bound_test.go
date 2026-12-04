@@ -12,8 +12,10 @@ import (
 	"time"
 )
 
-const boundRelayTestUser = "Peer.A@example.test"
-const boundRelayTestPassword = "local-test-password"
+const (
+	boundRelayTestUser     = "Peer.A@example.test"
+	boundRelayTestPassword = "local-test-password"
+)
 
 func startBoundRelayTestServer(t *testing.T, serve func(net.Conn) error) (SocksRelay, <-chan error) {
 	t.Helper()
@@ -76,7 +78,7 @@ func TestBoundSocksRelayRejectsNoAuth(t *testing.T) {
 				var next [1]byte
 				n, err := conn.Read(next[:])
 				if n != 0 || !errors.Is(err, io.EOF) {
-					return fmt.Errorf("connection remained open after downgrade: read %d bytes, %v", n, err)
+					return fmt.Errorf("connection remained open after downgrade: read %d bytes, %w", n, err)
 				}
 				return nil
 			})

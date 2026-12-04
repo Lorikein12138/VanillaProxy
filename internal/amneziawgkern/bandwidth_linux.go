@@ -19,13 +19,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"golang.org/x/sys/unix"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 // Queue messages and attributes use Linux's UAPI nfnetlink_queue.h.
 const (
-	bwQueuePacket  = unix.NFNL_SUBSYS_QUEUE<<8 | 0
+	bwQueuePacket  = unix.NFNL_SUBSYS_QUEUE << 8
 	bwQueueVerdict = unix.NFNL_SUBSYS_QUEUE<<8 | 1
 	bwQueueConfig  = unix.NFNL_SUBSYS_QUEUE<<8 | 2
 

@@ -362,12 +362,14 @@ export default function ClientFormModal({
     return ids;
   }, [inbounds]);
 
-  // A sub-dialog left open when the form closed must not come back with the next client.
-  const formSession = open ? (isEdit ? 'edit' : 'add') : null;
+  // Reset tab state and drafts when opening the form or switching clients.
+  const formSession = open ? (isEdit ? `edit:${clientEmail}` : 'add') : null;
   const [seenFormSession, setSeenFormSession] = useState<typeof formSession>(null);
   if (formSession !== seenFormSession) {
     setSeenFormSession(formSession);
     if (formSession) {
+      setActiveTab('basic');
+      setBandwidthDraft(null);
       setIpsModalOpen(false);
       setHwidsModalOpen(false);
     }
@@ -375,12 +377,8 @@ export default function ClientFormModal({
 
   useEffect(() => {
     if (!open) return;
-    setActiveTab('basic');
-    setBandwidthDraft(null);
     initialClientValues.current = null;
     savedEdit.current = null;
-    setIpsModalOpen(false);
-    setHwidsModalOpen(false);
 
     if (isEdit && client) {
       const et = Number(client.expiryTime) || 0;

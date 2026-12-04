@@ -147,7 +147,7 @@ func readBandwidthInventoryAndProxyLinks(db *gorm.DB) ([]bandwidthruntime.Bandwi
 	const proxyFields = `'protocol', proxy.protocol, 'settings', proxy.settings, 'enable', CASE WHEN proxy.enable THEN 1 ELSE 0 END,
 		'nodeID', COALESCE(proxy.node_id, 0), 'bindings', COALESCE(rb.bindings, '')`
 	jsonAggregate := `json_group_array(json_object(` + proxyFields + `))`
-	if db.Dialector.Name() == "postgres" {
+	if db.Name() == "postgres" {
 		jsonAggregate = `CAST(json_agg(json_build_object(` + proxyFields + `)) AS TEXT)`
 	}
 	var rows []bandwidthInventoryRow

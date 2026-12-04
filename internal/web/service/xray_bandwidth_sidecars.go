@@ -196,7 +196,7 @@ func bandwidthSidecarRelay(inbound xray.InboundConfig, resolveAccount func(strin
 		} else {
 			canonical, found = resolveAccount(account.User)
 		}
-		if !found || (!validBandwidthXrayIdentity(canonical) && !(spec.Automatic && canonical == "")) {
+		if !found || (!validBandwidthXrayIdentity(canonical) && (!spec.Automatic || canonical != "")) {
 			return launch.SidecarRelay{}, errors.New("sidecar relay has a client without a canonical account binding")
 		}
 		spec.Accounts[account.User] = canonical

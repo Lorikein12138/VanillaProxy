@@ -104,7 +104,7 @@ func receiveBandwidthReady(ctx context.Context, listener *net.TCPListener, nonce
 		n, err := io.ReadFull(conn, data[:])
 		stop()
 		_ = conn.Close()
-		if err == io.ErrUnexpectedEOF && n == len(nonce) && subtle.ConstantTimeCompare(data[:n], nonce) == 1 {
+		if errors.Is(err, io.ErrUnexpectedEOF) && n == len(nonce) && subtle.ConstantTimeCompare(data[:n], nonce) == 1 {
 			return nil
 		}
 	}

@@ -51,7 +51,7 @@ func (m *Manager) prepareBandwidth(inst amneziawg.Instance, clientIDs map[string
 	resolve := m.resolveAccount
 	automatic := resolve == nil
 	if automatic {
-		if clientIDs == nil || len(clientIDs) == 0 || len(clientIDs) != len(inst.Peers) {
+		if len(clientIDs) == 0 || len(clientIDs) != len(inst.Peers) {
 			return nil, errors.New("amneziawgnet: automatic bandwidth bindings must match the peer list")
 		}
 		seen := make(map[string]bool, len(clientIDs))

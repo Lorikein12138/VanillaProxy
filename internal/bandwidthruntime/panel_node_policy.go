@@ -342,7 +342,7 @@ func (file nodePolicyFile) save(snapshot bandwidthexchange.PolicySnapshot) (bool
 	if err != nil {
 		return false, err
 	}
-	defer dir.Remove(tmp)
+	defer func() { _ = dir.Remove(tmp) }() // The temporary name is gone after a successful replacement.
 	if err := protectNodePolicyFile(f, filepath.Join(file.directory, tmp)); err != nil {
 		_ = f.Close()
 		return false, err

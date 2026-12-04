@@ -61,7 +61,8 @@ func ExchangeWithApplied(ctx context.Context, client *http.Client, target Target
 	}
 	if standard, ok := transport.(*http.Transport); ok {
 		if standard == nil || (standard.TLSClientConfig != nil && standard.TLSClientConfig.InsecureSkipVerify) ||
-			standard.DialTLS != nil || standard.DialTLSContext != nil {
+			standard.DialTLSContext != nil ||
+			standard.DialTLS != nil { //nolint:staticcheck // net/http still honours this legacy dialer, which can bypass TLS verification.
 			return nil, nil, errors.New("bandwidth exchange requires transport TLS verification")
 		}
 	}

@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -51,9 +50,8 @@ func TestBandwidthStockProcessPreflight(t *testing.T) {
 	}
 	otherInstall := t.TempDir()
 	alias := filepath.Join(install, "linked-bin")
-	linkErr := os.Symlink(bin, alias)
-	if linkErr != nil && runtime.GOOS != "windows" {
-		t.Fatal(linkErr)
+	if err := os.Symlink(bin, alias); err != nil {
+		t.Fatal(err)
 	}
 	// The scanner sees these paths after resolving the current stable binary
 	// links. They simulate a move from v1 to v2 without a host symlink privilege.

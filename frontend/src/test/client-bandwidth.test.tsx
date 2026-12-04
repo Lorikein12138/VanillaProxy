@@ -1,9 +1,12 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { ThemeProvider } from '@/hooks/useTheme';
+import { AntdRootConfig } from '@/i18n/AntdRootConfig';
 import ClientFormModal from '@/pages/clients/ClientFormModal';
 import { HttpUtil, Msg } from '@/utils';
-import { renderWithProviders } from './test-utils';
+import { makeTestQueryClient, renderWithProviders } from './test-utils';
 
 vi.mock('@/api/queries/useNodesQuery', () => ({
   useNodesQuery: () => ({
@@ -216,6 +219,65 @@ describe('client bandwidth policy', () => {
       .map(([path]) => path)
       .filter((path) => path.endsWith('/bandwidth'));
     expect(policyPaths).toEqual([bandwidthPath(nextEmail), bandwidthPath(nextEmail)]);
+  });
+
+  it('preserves edits during a refresh and resets the bandwidth draft for a new form session', async () => {
+    const nextClient = { ...client, email: 'next@example.com' };
+    const get = vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) => {
+      if (path === bandwidthPath(client.email)) {
+        return new Msg(true, '', { ...policy, totalBitsPerSecond: 2_000_000 });
+      }
+      if (path === bandwidthPath(nextClient.email)) {
+        return new Msg(true, '', { ...policy, totalBitsPerSecond: 7_000_000 });
+      }
+      return new Msg(false);
+    });
+    vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(false));
+    const queryClient = makeTestQueryClient();
+    const tree = (open: boolean, record: typeof client) => (
+      <QueryClientProvider client={queryClient}>
+        <AntdRootConfig>
+          <ThemeProvider>
+            <ClientFormModal
+              open={open}
+              mode="edit"
+              client={record}
+              inbounds={[]}
+              save={vi.fn()}
+              onOpenChange={vi.fn()}
+            />
+          </ThemeProvider>
+        </AntdRootConfig>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree(true, client));
+    const bandwidthTab = () => screen.getByRole('tab', { name: 'Bandwidth' });
+    const total = () =>
+      screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Total bandwidth cap' });
+    const editEmail = 'draft@example.com';
+
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: editEmail } });
+    fireEvent.click(bandwidthTab());
+    editRate(await total(), '9');
+    rerender(tree(true, { ...client }));
+    expect(Number((await total()).value)).toBe(9);
+    fireEvent.click(screen.getByRole('tab', { name: 'Basics' }));
+    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe(editEmail);
+    fireEvent.click(bandwidthTab());
+
+    rerender(tree(true, nextClient));
+    expect(screen.getByRole('tab', { name: 'Basics', selected: true })).toBeTruthy();
+    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe(nextClient.email);
+    expect(get.mock.calls.some(([path]) => path === bandwidthPath(nextClient.email))).toBe(false);
+    fireEvent.click(bandwidthTab());
+    expect(Number((await total()).value)).toBe(7);
+    editRate(await total(), '11');
+
+    rerender(tree(false, nextClient));
+    rerender(tree(true, nextClient));
+    expect(screen.getByRole('tab', { name: 'Basics', selected: true })).toBeTruthy();
+    fireEvent.click(bandwidthTab());
+    await waitFor(async () => expect(Number((await total()).value)).toBe(7));
   });
 
   it('uses pending inbound changes and omits previously edited nodes after detach', async () => {

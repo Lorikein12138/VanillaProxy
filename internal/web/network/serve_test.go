@@ -56,6 +56,8 @@ func TestProductionHTTPServersUseServeHTTPWrapper(t *testing.T) {
 		t.Fatal("locate test source")
 	}
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(currentFile), "../../.."))
+	// The build copies this loopback IPC server into the standalone mtg module.
+	ipcServer := filepath.Join(repoRoot, "internal", "bandwidthipc", "ipc.go")
 	fset := token.NewFileSet()
 
 	err := filepath.WalkDir(repoRoot, func(path string, entry os.DirEntry, walkErr error) error {
@@ -97,7 +99,7 @@ func TestProductionHTTPServersUseServeHTTPWrapper(t *testing.T) {
 				return true
 			}
 			selector, ok := call.Fun.(*ast.SelectorExpr)
-			if ok && selector.Sel.Name == "Serve" {
+			if ok && selector.Sel.Name == "Serve" && path != ipcServer {
 				position := fset.Position(call.Pos())
 				t.Errorf("direct Serve call at %s; production HTTP servers must use network.ServeHTTP", position)
 			}
