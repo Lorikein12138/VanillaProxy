@@ -191,7 +191,7 @@ func (a *automaticAuthority) canonicalID(row BandwidthAccount) (string, error) {
 
 func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollment, error) {
 	plan := automaticEnrollment{email: row.Email, peers: make(map[string]enrolledAccount), available: len(row.Attachments) > 0}
-	if row.ID <= 0 || row.Policy.TotalBitsPerSecond < 0 || row.Policy.TotalBitsPerSecond > MaxPanelBitsPerSecond {
+	if row.ID <= 0 || !row.Policy.ValidTotal() {
 		return plan, errors.New("invalid committed bandwidth account or total")
 	}
 	canonical, err := a.canonicalID(row)
@@ -200,12 +200,13 @@ func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollme
 	}
 	legacyID := a.cfg.panelCanonicalIDs[row.ID]
 	total := row.Policy.TotalBitsPerSecond
-	if total == 0 && legacyID != "" {
-		for _, peer := range a.cfg.limits {
-			if fallback, ok := peer.clients[legacyID]; ok {
-				total = fallback.TotalBitsPerSecond
-				break
-			}
+	var mixedTotal int64
+	switch row.Policy.Mode() {
+	case BandwidthTotalInherit:
+		total = a.cfg.inheritedBandwidthTotal(row.ID)
+	case BandwidthTotalUnlimited:
+		if legacyID != "" {
+			mixedTotal = a.cfg.legacyBandwidthTotal(legacyID)
 		}
 	}
 	for key, attach := range row.Attachments {
@@ -215,7 +216,7 @@ func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollme
 			plan.available = plan.available && len(attach.Bindings) > 0 && !attach.Unsupported
 			continue
 		}
-		_, legacy := peer.clients[legacyID]
+		_, legacy := peer.legacyAliasLimits(legacyID)
 		plan.available = plan.available && legacy && (key != "local" || a.cfg.accounts[row.Email] == legacyID)
 	}
 	for key, attach := range row.Attachments {
@@ -239,7 +240,9 @@ func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollme
 		}
 		account := enrolledAccount{account: attach.policyAccount(row.Email)}
 		if total > 0 || rate > 0 {
-			grantTotal := total
+			// Metered peers sharing an alias use the same total for
+			// reservations. Nodes with no cap still get an empty ID.
+			grantTotal := max(total, mixedTotal)
 			if grantTotal == 0 {
 				// Only the per-node limit should bind; the allocator still needs
 				// a positive total and must account for retained reservations.

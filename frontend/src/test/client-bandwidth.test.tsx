@@ -60,6 +60,12 @@ function editRate(field: HTMLElement, value: string) {
   fireEvent.blur(field);
 }
 
+async function customTotal() {
+  const option = await screen.findByRole<HTMLInputElement>('radio', { name: 'Set a total cap' });
+  if (!option.checked) fireEvent.click(option);
+  return screen.getByRole('spinbutton', { name: 'Total bandwidth cap' });
+}
+
 function renderCreate() {
   const save = vi.fn().mockResolvedValue({ success: true });
   const close = vi.fn();
@@ -88,7 +94,7 @@ describe('client bandwidth policy', () => {
     const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
     const { save, close } = renderCreate();
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    editRate(screen.getByRole('spinbutton', { name: 'Total bandwidth cap' }), '8');
+    editRate(await customTotal(), '8');
     editRate(screen.getByRole('spinbutton', { name: 'CN2GIA' }), '3');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(close).toHaveBeenCalledWith(false));
@@ -107,13 +113,13 @@ describe('client bandwidth policy', () => {
     const { save, close } = renderCreate();
     save.mockResolvedValue({ success: false });
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    const total = screen.getByRole('spinbutton', { name: 'Total bandwidth cap' });
+    const total = await customTotal();
     editRate(total, '100');
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0][0]).toHaveProperty('bandwidth.totalBitsPerSecond', 100_000_000);
     expect(close).not.toHaveBeenCalled();
-    editRate(total, '0');
+    fireEvent.click(screen.getByRole('radio', { name: 'Inherit startup limit' }));
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
     expect(save.mock.calls[1][0]).toHaveProperty('bandwidth', {
@@ -128,6 +134,75 @@ describe('client bandwidth policy', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(close).toHaveBeenCalledWith(false));
     expect(save.mock.calls[0][0]).not.toHaveProperty('bandwidth');
+  });
+
+  it('submits explicit unlimited mode on client creation', async () => {
+    const { save, close } = renderCreate();
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'No total cap' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(save.mock.calls[0][0]).toHaveProperty('bandwidth', {
+      totalMode: 'unlimited',
+      totalBitsPerSecond: 0,
+      nodeBitsPerSecond: {},
+    });
+  });
+
+  it('shows the inherited rate and submits a change from inherited zero to explicit zero', async () => {
+    const inherited = {
+      ...policy,
+      totalMode: 'inherit',
+      inheritedTotalBitsPerSecond: 100_000_000,
+      legacyCapNodes: ['node:20'],
+    };
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
+      path === bandwidthPath(client.email) ? new Msg(true, '', inherited) : new Msg(false),
+    );
+    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
+    const { save, close } = renderEdit();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    const inherit = await screen.findByRole<HTMLInputElement>('radio', {
+      name: 'Inherit 100 Mbps',
+    });
+    expect(inherit.checked).toBe(true);
+    fireEvent.click(screen.getByRole('radio', { name: 'No total cap' }));
+    expect(screen.getByText(/Startup limits still apply .*Reattached node/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(post).toHaveBeenCalledWith(
+      bandwidthPath(client.email),
+      {
+        totalMode: 'unlimited',
+        totalBitsPerSecond: 0,
+        nodeBitsPerSecond: { 'node:10': 2_000_000 },
+      },
+      expect.anything(),
+    );
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('shows a saved cap removal waiting for node confirmation without saving it again', async () => {
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
+      path === bandwidthPath(client.email)
+        ? new Msg(true, '', { ...policy, totalMode: 'unlimited', pending: true })
+        : new Msg(false),
+    );
+    const post = vi.spyOn(HttpUtil, 'post');
+    const { close } = renderEdit();
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    await screen.findByText('Saved policy is waiting for automatic nodes to confirm it.');
+    const unlimited = screen.getByRole<HTMLInputElement>('radio', { name: 'No total cap' });
+    expect(unlimited.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(post).not.toHaveBeenCalledWith(
+      bandwidthPath(client.email),
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it('saves the local cap for a client linked only through a proxy account', async () => {
@@ -163,7 +238,7 @@ describe('client bandwidth policy', () => {
     expect(get).not.toHaveBeenCalledWith(bandwidthPath(client.email), undefined, expect.anything());
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
 
-    const total = await screen.findByRole('spinbutton', { name: 'Total bandwidth cap' });
+    const total = await customTotal();
     const [first, second] = screen.getAllByRole('spinbutton', { name: 'CN2GIA' });
     expect(screen.getAllByRole('spinbutton', { name: 'CN2GIA' })).toHaveLength(2);
     expect(screen.getByRole('spinbutton', { name: 'TRANSFER' })).toBeTruthy();
@@ -203,7 +278,7 @@ describe('client bandwidth policy', () => {
 
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: nextEmail } });
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    editRate(await screen.findByRole('spinbutton', { name: 'Total bandwidth cap' }), '3');
+    editRate(await customTotal(), '3');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await screen.findByText('Policy storage is unavailable');
@@ -288,7 +363,7 @@ describe('client bandwidth policy', () => {
     const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', policy));
     const { save, close } = renderEdit();
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    editRate(await screen.findByRole('spinbutton', { name: 'Total bandwidth cap' }), '3');
+    editRate(await customTotal(), '3');
     editRate(screen.getByRole('spinbutton', { name: 'TRANSFER' }), '2');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Basics' }));
@@ -315,7 +390,7 @@ describe('client bandwidth policy', () => {
     const { save, close } = renderEdit();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    editRate(await screen.findByRole('spinbutton', { name: 'Total bandwidth cap' }), '5');
+    editRate(await customTotal(), '5');
     expect(screen.queryByRole('spinbutton', { name: 'Reattached node' })).toBeNull();
     expect(screen.queryByRole('spinbutton', { name: 'Node 21 via TRANSFER' })).toBeNull();
 
@@ -352,7 +427,7 @@ describe('client bandwidth policy', () => {
     });
     const { save } = renderEdit();
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    editRate(await screen.findByRole('spinbutton', { name: 'Total bandwidth cap' }), '1');
+    editRate(await customTotal(), '1');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await screen.findByText('A node bandwidth cap cannot exceed the total bandwidth cap.');

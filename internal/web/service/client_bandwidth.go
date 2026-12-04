@@ -70,8 +70,11 @@ func (node bandwidthInboundNode) bandwidthNodeKey() string {
 type ClientBandwidthService struct{}
 
 type ClientBandwidthSettings struct {
-	Available       bool     `json:"available"`
-	AccountNodeKeys []string `json:"accountNodeKeys,omitempty"`
+	Available                   bool     `json:"available"`
+	AccountNodeKeys             []string `json:"accountNodeKeys,omitempty"`
+	InheritedTotalBitsPerSecond int64    `json:"inheritedTotalBitsPerSecond,omitempty"`
+	LegacyCapNodes              []string `json:"legacyCapNodes,omitempty"`
+	Pending                     bool     `json:"pending,omitempty"`
 	bandwidthruntime.ClientBandwidthPolicy
 }
 
@@ -156,6 +159,7 @@ func readBandwidthInventoryAndProxyLinks(db *gorm.DB) ([]bandwidthruntime.Bandwi
 			clients.enable AS client_enabled,
 			clients.wg_public_key AS public_key, clients.wg_pre_shared_key AS pre_shared_key,
 			COALESCE(client_bandwidth.total_bits_per_second, 0) AS total_bits_per_second, client_bandwidth.node_bits_per_second,
+			COALESCE(client_bandwidth.explicit_total, FALSE) AS explicit_total,
 			inbounds.id AS inbound_id, inbounds.protocol,
 			CASE WHEN ROW_NUMBER() OVER (PARTITION BY inbounds.id ORDER BY clients.id) = 1
 				THEN inbounds.settings END AS inbound_settings,
@@ -188,9 +192,7 @@ func readBandwidthInventoryAndProxyLinks(db *gorm.DB) ([]bandwidthruntime.Bandwi
 			clientEnabled[row.ClientID] = row.ClientEnabled
 			accounts = append(accounts, bandwidthruntime.BandwidthAccount{
 				ID: row.ClientID, Email: row.Email,
-				Policy: bandwidthruntime.ClientBandwidthPolicy{
-					TotalBitsPerSecond: row.TotalBitsPerSecond, NodeBitsPerSecond: row.NodeBitsPerSecond,
-				},
+				Policy:      decodeStoredBandwidthPolicy(row.ClientBandwidth),
 				Attachments: make(map[string]bandwidthruntime.BandwidthAttachment),
 			})
 		}
@@ -403,7 +405,8 @@ func (ClientBandwidthService) ReadClientBandwidth(ctx context.Context, clientID 
 func readClientBandwidth(db *gorm.DB, clientID int) (bandwidthruntime.ClientBandwidthPolicy, error) {
 	var row model.ClientBandwidth
 	result := db.Table("clients").
-		Select("clients.id AS client_id, COALESCE(client_bandwidth.total_bits_per_second, 0) AS total_bits_per_second, client_bandwidth.node_bits_per_second").
+		Select(`clients.id AS client_id, COALESCE(client_bandwidth.total_bits_per_second, 0) AS total_bits_per_second,
+			client_bandwidth.node_bits_per_second, COALESCE(client_bandwidth.explicit_total, FALSE) AS explicit_total`).
 		Joins("LEFT JOIN client_bandwidth ON client_bandwidth.client_id = clients.id").
 		Where("clients.id = ?", clientID).
 		Scan(&row)
@@ -416,10 +419,30 @@ func readClientBandwidth(db *gorm.DB, clientID int) (bandwidthruntime.ClientBand
 	if row.NodeBitsPerSecond == nil {
 		row.NodeBitsPerSecond = make(map[string]int64)
 	}
-	return bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: row.TotalBitsPerSecond, NodeBitsPerSecond: row.NodeBitsPerSecond}, nil
+	return decodeStoredBandwidthPolicy(row), nil
+}
+
+func decodeStoredBandwidthPolicy(row model.ClientBandwidth) bandwidthruntime.ClientBandwidthPolicy {
+	policy := bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: row.TotalBitsPerSecond, NodeBitsPerSecond: row.NodeBitsPerSecond}
+	// Older writers leave the flag intact on conflict, including when they
+	// replace an unlimited row with a positive cap.
+	if row.TotalBitsPerSecond == 0 && row.ExplicitTotal {
+		policy.TotalMode = bandwidthruntime.BandwidthTotalUnlimited
+	}
+	return policy
+}
+
+func encodeStoredBandwidthPolicy(clientID int, policy bandwidthruntime.ClientBandwidthPolicy) model.ClientBandwidth {
+	return model.ClientBandwidth{
+		ClientID: clientID, TotalBitsPerSecond: policy.TotalBitsPerSecond, NodeBitsPerSecond: policy.NodeBitsPerSecond,
+		ExplicitTotal: policy.Mode() == bandwidthruntime.BandwidthTotalUnlimited,
+	}
 }
 
 func (ClientBandwidthService) Get(ctx context.Context, panel *bandwidthruntime.PanelRuntime, email string) (ClientBandwidthSettings, error) {
+	if panel == nil {
+		panel = clientBandwidthAuthority.Load()
+	}
 	db := database.GetDB().WithContext(ctx)
 	account, linkedProxy, err := readClientBandwidthAccount(db.Where("clients.email = ?", email))
 	if err != nil {
@@ -434,9 +457,13 @@ func (ClientBandwidthService) Get(ctx context.Context, panel *bandwidthruntime.P
 }
 
 func clientBandwidthSettings(panel *bandwidthruntime.PanelRuntime, account bandwidthruntime.BandwidthAccount, associated map[string]struct{}) ClientBandwidthSettings {
+	inherited, legacy := panel.ClientBandwidthStartupLimits(account.ID)
+	available, pending := panel.ClientBandwidthPolicyStatus(account)
+	account.Policy.TotalMode = account.Policy.Mode()
 	return ClientBandwidthSettings{
-		Available: panel.ClientBandwidthPolicyAvailable(account), ClientBandwidthPolicy: account.Policy,
-		AccountNodeKeys: slices.Sorted(maps.Keys(associated)),
+		Available:             available && (account.Policy.TotalMode != bandwidthruntime.BandwidthTotalUnlimited || len(legacy) == 0),
+		ClientBandwidthPolicy: account.Policy, AccountNodeKeys: slices.Sorted(maps.Keys(associated)),
+		InheritedTotalBitsPerSecond: inherited, LegacyCapNodes: legacy, Pending: pending,
 	}
 }
 
@@ -477,13 +504,14 @@ func (ClientBandwidthService) Save(ctx context.Context, panel *bandwidthruntime.
 			previous.NodeBitsPerSecond[key] = rate
 		}
 		previous.TotalBitsPerSecond = policy.TotalBitsPerSecond
-		row := model.ClientBandwidth{ClientID: client.Id, TotalBitsPerSecond: previous.TotalBitsPerSecond, NodeBitsPerSecond: previous.NodeBitsPerSecond}
+		previous.TotalMode = policy.Mode()
+		row := encodeStoredBandwidthPolicy(client.Id, previous)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "client_id"}},
-			DoUpdates: clause.AssignmentColumns([]string{"total_bits_per_second", "node_bits_per_second"}),
+			DoUpdates: clause.AssignmentColumns([]string{"total_bits_per_second", "node_bits_per_second", "explicit_total"}),
 		}).Create(&row).Error; err != nil {
 			return err
 		}
@@ -499,6 +527,7 @@ func DecodeClientBandwidthPolicy(body io.Reader) (bandwidthruntime.ClientBandwid
 	var request struct {
 		TotalBitsPerSecond *int64            `json:"totalBitsPerSecond"`
 		NodeBitsPerSecond  map[string]*int64 `json:"nodeBitsPerSecond"`
+		TotalMode          json.RawMessage   `json:"totalMode"`
 	}
 	if err := jsonv2.UnmarshalRead(body, &request, jsonv2.RejectUnknownMembers(true)); err != nil || request.TotalBitsPerSecond == nil || request.NodeBitsPerSecond == nil {
 		return bandwidthruntime.ClientBandwidthPolicy{}, errors.New("totalBitsPerSecond and nodeBitsPerSecond must be provided as an integer and an object")
@@ -506,6 +535,11 @@ func DecodeClientBandwidthPolicy(body io.Reader) (bandwidthruntime.ClientBandwid
 	policy := bandwidthruntime.ClientBandwidthPolicy{
 		TotalBitsPerSecond: *request.TotalBitsPerSecond,
 		NodeBitsPerSecond:  make(map[string]int64, len(request.NodeBitsPerSecond)),
+	}
+	if len(request.TotalMode) != 0 {
+		if err := jsonv2.Unmarshal(request.TotalMode, &policy.TotalMode); err != nil || policy.TotalMode == "" || !policy.ValidTotal() {
+			return bandwidthruntime.ClientBandwidthPolicy{}, errors.New("totalMode must be inherit or unlimited with a zero total, or limited with a positive total")
+		}
 	}
 	for key, rate := range request.NodeBitsPerSecond {
 		if rate == nil {
@@ -595,7 +629,8 @@ func (creation *clientBandwidthCreation) matchSavedPolicy(db *gorm.DB, clientID 
 	if err != nil {
 		return err
 	}
-	if saved.TotalBitsPerSecond != creation.policy.TotalBitsPerSecond || !maps.Equal(saved.NodeBitsPerSecond, creation.policy.NodeBitsPerSecond) {
+	if saved.TotalBitsPerSecond != creation.policy.TotalBitsPerSecond || saved.Mode() != creation.policy.Mode() ||
+		!maps.Equal(saved.NodeBitsPerSecond, creation.policy.NodeBitsPerSecond) {
 		return errInitialClientBandwidthConflict
 	}
 	return nil
@@ -617,10 +652,7 @@ func (creation *clientBandwidthCreation) persist(tx *gorm.DB, inboundID int, all
 		return gorm.ErrRecordNotFound
 	}
 	if allowInsert {
-		row := model.ClientBandwidth{
-			ClientID: clientID, TotalBitsPerSecond: creation.policy.TotalBitsPerSecond,
-			NodeBitsPerSecond: creation.policy.NodeBitsPerSecond,
-		}
+		row := encodeStoredBandwidthPolicy(clientID, creation.policy)
 		// Another writer can win the insert. Match its policy rather than overwrite it.
 		result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "client_id"}}, DoNothing: true}).Create(&row)
 		if result.Error != nil || result.RowsAffected == 1 {
@@ -631,7 +663,7 @@ func (creation *clientBandwidthCreation) persist(tx *gorm.DB, inboundID int, all
 }
 
 func validateClientBandwidth(policy bandwidthruntime.ClientBandwidthPolicy) error {
-	if policy.TotalBitsPerSecond < 0 || policy.TotalBitsPerSecond > bandwidthruntime.MaxPanelBitsPerSecond || policy.NodeBitsPerSecond == nil {
+	if !policy.ValidTotal() || policy.NodeBitsPerSecond == nil {
 		return errors.New("invalid client bandwidth policy")
 	}
 	for _, rate := range policy.NodeBitsPerSecond {

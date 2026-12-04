@@ -36,6 +36,7 @@ import { useClientHwids } from '@/hooks/useClientHwids';
 import { useRawHostsQuery } from '@/api/queries/useRawHostsQuery';
 import { keys } from '@/api/queryKeys';
 import {
+  bandwidthTotalMode,
   fetchClientBandwidth,
   saveClientBandwidth,
   type ClientBandwidthPolicy,
@@ -123,6 +124,7 @@ function sameBandwidthPolicy(
   nodeKeys: Set<string>,
 ) {
   return (
+    bandwidthTotalMode(left) === bandwidthTotalMode(right) &&
     left.totalBitsPerSecond === right.totalBitsPerSecond &&
     [...nodeKeys].every((key) => left.nodeBitsPerSecond[key] === right.nodeBitsPerSecond[key])
   );
@@ -791,9 +793,15 @@ export default function ClientFormModal({
       );
       if (!isEdit || !sameBandwidthPolicy(bandwidthDraft, baselineBandwidth, nodeKeys)) {
         const { totalBitsPerSecond } = bandwidthDraft;
+        const totalMode = bandwidthTotalMode(bandwidthDraft);
         const nodeBitsPerSecond = Object.fromEntries(
           Object.entries(bandwidthDraft.nodeBitsPerSecond).filter(([key]) => nodeKeys.has(key)),
         );
+        if (totalMode === 'limited' && totalBitsPerSecond <= 0) {
+          setActiveTab('bandwidth');
+          messageApi.error(t('pages.clients.bandwidth.positiveTotal'));
+          return;
+        }
         if (
           totalBitsPerSecond > 0 &&
           Object.values(nodeBitsPerSecond).some((rate) => rate > totalBitsPerSecond)
@@ -802,7 +810,11 @@ export default function ClientFormModal({
           messageApi.error(t('pages.clients.bandwidth.nodeExceedsTotal'));
           return;
         }
-        bandwidthPolicy = { totalBitsPerSecond, nodeBitsPerSecond };
+        bandwidthPolicy = {
+          totalBitsPerSecond,
+          nodeBitsPerSecond,
+          ...(totalMode === 'unlimited' ? { totalMode } : {}),
+        };
       }
     }
 

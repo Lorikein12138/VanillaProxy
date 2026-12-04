@@ -74,6 +74,12 @@ const bandwidthRateSchema = {
 const bandwidthPolicyProperties = {
   totalBitsPerSecond: bandwidthRateSchema,
   nodeBitsPerSecond: { type: 'object', additionalProperties: bandwidthRateSchema },
+  totalMode: {
+    type: 'string',
+    enum: ['inherit', 'limited', 'unlimited'],
+    description:
+      'Use inherit or unlimited with zero, or limited with a positive total. If omitted, zero inherits and a positive total sets a cap.',
+  },
 };
 const bandwidthPolicyResponseSchema = {
   type: 'object',
@@ -81,8 +87,20 @@ const bandwidthPolicyResponseSchema = {
     ...bandwidthPolicyProperties,
     available: { type: 'boolean' },
     accountNodeKeys: { type: 'array', items: { type: 'string' } },
+    inheritedTotalBitsPerSecond: {
+      type: 'integer',
+      format: 'int64',
+      minimum: 0,
+      description: 'Startup total associated with this client, when configured.',
+    },
+    legacyCapNodes: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Legacy nodes with a configured startup cap that unlimited mode cannot remove.',
+    },
+    pending: { type: 'boolean', description: 'Automatic nodes still need to confirm the policy.' },
   },
-  required: ['totalBitsPerSecond', 'nodeBitsPerSecond', 'available'],
+  required: ['totalBitsPerSecond', 'totalMode', 'nodeBitsPerSecond', 'available'],
 };
 
 // /inbounds/update replaces the whole row, so it takes the same payload as /add.
@@ -1275,20 +1293,20 @@ export const sections: readonly Section[] = [
         path: '/panel/api/clients/:email/bandwidth',
         summary: 'Read the bandwidth policy for a client.',
         description:
-          'Rates are nonnegative integer bits per second. A total of zero inherits the startup quota. An omitted node inherits its default, while an explicit node rate of zero removes its extra cap. Saved overrides for detached nodes are also returned so they can be restored on reattachment.',
+          'Rates are nonnegative integer bits per second. totalMode distinguishes inheriting the startup cap, setting a positive shared cap, and removing the shared cap. An omitted node inherits its default, while an explicit node rate of zero removes its extra cap. Saved overrides for detached nodes are returned for reattachment.',
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (URL-encoded).' },
         ],
         responseObjectSchema: bandwidthPolicyResponseSchema,
         response:
-          '{\n  "success": true,\n  "obj": {\n    "available": true,\n    "totalBitsPerSecond": 20000000,\n    "nodeBitsPerSecond": { "local": 0 }\n  }\n}',
+          '{\n  "success": true,\n  "obj": {\n    "available": true,\n    "totalMode": "limited",\n    "totalBitsPerSecond": 20000000,\n    "nodeBitsPerSecond": { "local": 0 }\n  }\n}',
       },
       {
         method: 'POST',
         path: '/panel/api/clients/:email/bandwidth',
         summary: 'Set the bandwidth policy for a client and its associated nodes.',
         description:
-          'Use bandwidthNodeKey values for currently attached nodes. Saved overrides for detached nodes are retained and returned. For a positive total cap, each submitted node cap must be less than or equal to that total. The policy can be saved even when the response reports that the client is outside the running bandwidth limiter.',
+          'Use bandwidthNodeKey values for currently attached nodes. Saved overrides for detached nodes are retained. A positive total must be at least as high as each submitted node cap. To remove the total cap, send totalMode unlimited with zero. Existing clients that omit totalMode retain the previous interpretation of zero as inherit. Check pending for automatic confirmation and legacyCapNodes for startup caps that remain in effect.',
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (URL-encoded).' },
         ],
@@ -1377,7 +1395,7 @@ export const sections: readonly Section[] = [
             name: 'bandwidth',
             in: 'body (json)',
             type: 'object',
-            desc: 'Initial bandwidth policy in bits per second. Use totalBitsPerSecond and nodeBitsPerSecond, with node keys from the selected inbounds. Each created inbound commits with the policy.',
+            desc: 'Initial bandwidth policy in bits per second. Use totalBitsPerSecond and nodeBitsPerSecond with node keys from the selected inbounds. Send totalMode unlimited with zero to remove the shared cap. Each created inbound commits with the policy.',
             optional: true,
           },
         ],

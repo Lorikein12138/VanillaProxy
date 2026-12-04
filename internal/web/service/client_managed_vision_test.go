@@ -18,6 +18,17 @@ import (
 
 func setTestBandwidthAuthorityPeer(t *testing.T, nodeID int) {
 	t.Helper()
+	nodeKey, localRole := fmt.Sprintf("node:%d", nodeID), ""
+	if nodeID == 0 {
+		nodeKey = "local"
+		localRole = `"node":{"id":"test-node","generation":"test-gen","authorityID":"test-root","tokenFile":"token","automaticPolicyFile":"policy.json"},`
+	}
+	content := fmt.Sprintf(`{%s"authority":{"nodes":[{"id":"test-node","generation":"test-gen","url":"https://127.0.0.1:1/bandwidth/v1/exchange","tokenFile":"token","automaticPolicy":true,"panelNodeKey":%q}]}}`, localRole, nodeKey)
+	setTestBandwidthAuthorityConfig(t, content)
+}
+
+func setTestBandwidthAuthorityConfig(t *testing.T, content string) {
+	t.Helper()
 	dir := t.TempDir()
 	token := filepath.Join(dir, "token")
 	if err := os.WriteFile(token, []byte(strings.Repeat("ab", 32)), 0o600); err != nil {
@@ -33,12 +44,6 @@ func setTestBandwidthAuthorityPeer(t *testing.T, nodeID int) {
 		}
 	}
 	path := filepath.Join(dir, "panel.json")
-	nodeKey, localRole := fmt.Sprintf("node:%d", nodeID), ""
-	if nodeID == 0 {
-		nodeKey = "local"
-		localRole = `"node":{"id":"test-node","generation":"test-gen","authorityID":"test-root","tokenFile":"token","automaticPolicyFile":"policy.json"},`
-	}
-	content := fmt.Sprintf(`{%s"authority":{"nodes":[{"id":"test-node","generation":"test-gen","url":"https://127.0.0.1:1/bandwidth/v1/exchange","tokenFile":"token","automaticPolicy":true,"panelNodeKey":%q}]}}`, localRole, nodeKey)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
