@@ -274,11 +274,13 @@ func TestTwoUncappedNodesRebalanceOverTLS(t *testing.T) {
 }
 
 func TestSparseNodeDoesNotClaimSaturatedPeerCapacityOverTLS(t *testing.T) {
-	t.Run("100 Mbps", func(t *testing.T) { testSparseNodeOverTLS(t, 100*mbps, demandProbeRate, 99*mbps) })
-	t.Run("50 kbps", func(t *testing.T) { testSparseNodeOverTLS(t, 50_000, 50_000/32, 48_000) })
+	t.Run("100 Mbps with single bytes", func(t *testing.T) { testSparseNodeOverTLS(t, 100*mbps, demandProbeRate, 99*mbps, 1) })
+	t.Run("100 Mbps with 6 KiB writes", func(t *testing.T) { testSparseNodeOverTLS(t, 100*mbps, demandProbeRate, 99*mbps, 6*1024) })
+	t.Run("50 kbps with single bytes", func(t *testing.T) { testSparseNodeOverTLS(t, 50_000, 50_000/32, 48_000, 1) })
+	t.Run("50 kbps with 150 byte writes", func(t *testing.T) { testSparseNodeOverTLS(t, 50_000, 50_000/32, 48_000, 150) })
 }
 
-func testSparseNodeOverTLS(t *testing.T, total, probe, minSaturated int64) {
+func testSparseNodeOverTLS(t *testing.T, total, probe, minSaturated int64, sparseBytes int) {
 	t.Helper()
 	caps := map[string]int64{sharedClient: total}
 	nodes, poller := startTestBandwidthPeers(t, caps, func(_ context.Context, _, gen, clientID string) (bandwidthlease.Limits, bool) {
@@ -303,15 +305,15 @@ func testSparseNodeOverTLS(t *testing.T, total, probe, minSaturated int64) {
 		advanceDemandClock(a.node, time.Second)
 		advanceDemandClock(b.node, time.Second)
 		a.admitGrantWindow(t, sharedClient)
-		// Send one byte immediately before and immediately after different polls.
+		// Complete one isolated permit just before and just after different polls.
 		if tick == 14 {
-			if err := b.ipc.Acquire(ctx, sharedClient, 1); err != nil {
+			if err := b.ipc.Acquire(ctx, sharedClient, sparseBytes); err != nil {
 				t.Fatal(err)
 			}
 		}
 		poll()
 		if tick == 28 {
-			if err := b.ipc.Acquire(ctx, sharedClient, 1); err != nil {
+			if err := b.ipc.Acquire(ctx, sharedClient, sparseBytes); err != nil {
 				t.Fatal(err)
 			}
 		}

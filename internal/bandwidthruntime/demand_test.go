@@ -101,7 +101,8 @@ func TestPendingLowRatePermitSurvivesIdleAndWallClockRollback(t *testing.T) {
 	}
 	node.mu.Lock()
 	retained := node.demand[sharedClient] == state && state.pending == 1 && state.pendingBytes == 32*1024
-	historyCleared := state.lastAdmitted.IsZero() && state.admittedBytes == 0 && state.previousBytes == 0
+	historyCleared := state.lastAdmitted.IsZero() && state.admittedBytes == 0 && state.previousBytes == 0 &&
+		state.olderBytes == 0 && state.admittedPermits == 0 && state.previousPermits == 0
 	node.mu.Unlock()
 	if !retained || !historyCleared {
 		t.Fatalf("clock rollback: retained pending demand = %v, cleared histories = %v", retained, historyCleared)
@@ -238,11 +239,11 @@ func TestSinglePendingSaturatedFlowReachesCapAndReturnsToProbe(t *testing.T) {
 			t.Fatalf("initial request for 2 KiB = %d, cap %d", grant, capRate)
 		}
 
-		for window := range 4 {
+		for window := range 5 {
 			// One outstanding request at a time, including exactly one admit
-			// per window during the first, slower grant.
+			// in each of the first two windows at the slower startup grant.
 			completed := grant / 8
-			if window > 0 {
+			if window >= 2 {
 				// Token wake-ups and CPU cost can hold measured goodput below
 				// the entry threshold even though every request finds work.
 				completed = completed * 45 / 100
@@ -256,15 +257,79 @@ func TestSinglePendingSaturatedFlowReachesCapAndReturnsToProbe(t *testing.T) {
 			}
 			demand.pending, demand.pendingBytes = 1, 2*1024
 			now = now.Add(time.Second)
-			grant = demand.request(now, capRate, grant, defaultDemandIdle)
-			if grant != capRate {
-				t.Fatalf("saturated flow requested %d, want %d", grant, capRate)
+			got := demand.request(now, capRate, grant, defaultDemandIdle)
+			want := capRate
+			if window == 0 {
+				want = grant
 			}
+			if got != want {
+				t.Fatalf("saturated flow after window %d requested %d, want %d", window, got, want)
+			}
+			grant = got
 		}
 		demand.pending, demand.pendingBytes = 0, 0
 		now = now.Add(2 * time.Second)
 		if got := demand.request(now, capRate, grant, defaultDemandIdle); got != probe {
 			t.Fatalf("after two empty windows, request = %d, want %d", got, probe)
+		}
+	}
+}
+
+func TestIsolatedLargePermitDoesNotEnterPressure(t *testing.T) {
+	for _, tc := range []struct {
+		capRate int64
+		probe   int64
+		size    int
+	}{
+		{capRate: 50_000, probe: 50_000 / 32, size: 150},
+		{capRate: 100 * mbps, probe: demandProbeRate, size: 6 * 1024},
+	} {
+		var demand clientDemand
+		now := time.Unix(10, 0).Add(demandWindow - time.Nanosecond)
+		demand.admit(now, tc.size)
+		for _, offset := range []time.Duration{0, time.Nanosecond, demandWindow, 14 * demandWindow} {
+			at := now.Add(offset)
+			if offset == 14*demandWindow {
+				demand.admit(at, tc.size)
+			}
+			if got := demand.request(at, tc.capRate, tc.probe, defaultDemandIdle); got != tc.probe {
+				t.Fatalf("%d bps cap, isolated %d byte permit at %v requested %d, want %d", tc.capRate, tc.size, offset, got, tc.probe)
+			}
+		}
+	}
+}
+
+func TestAdjacentOneBytePermitsCanReachLowCap(t *testing.T) {
+	for capRate := int64(9); capRate <= 15; capRate++ {
+		var demand clientDemand
+		now := time.Unix(10, 0)
+		const oneByteRate = 8
+		if got := demand.request(now, capRate, 0, defaultDemandIdle); got != 0 {
+			t.Fatalf("cold account at %d bps requested %d", capRate, got)
+		}
+		demand.admit(now, 1)
+		if got := demand.request(now.Add(demandWindow), capRate, oneByteRate, defaultDemandIdle); got != oneByteRate {
+			t.Fatalf("isolated byte at %d bps requested %d, want %d", capRate, got, oneByteRate)
+		}
+		now = now.Add(demandWindow)
+		demand.admit(now, 1)
+		now = now.Add(demandWindow)
+		demand.pending, demand.pendingBytes = 1, 1
+		if got := demand.request(now, capRate, oneByteRate, defaultDemandIdle); got != capRate {
+			t.Fatalf("successive byte at %d bps requested %d, want full cap", capRate, got)
+		}
+		for range 3 {
+			now = now.Add(demandWindow)
+			demand.pending, demand.pendingBytes = 0, 0
+			demand.admit(now, 1)
+			demand.pending, demand.pendingBytes = 1, 1
+			if got := demand.request(now, capRate, capRate, defaultDemandIdle); got != capRate {
+				t.Fatalf("continued byte flow at %d bps requested %d, want full cap", capRate, got)
+			}
+		}
+		demand.pending, demand.pendingBytes = 0, 0
+		if got := demand.request(now.Add(3*demandWindow), capRate, capRate, defaultDemandIdle); got != 1 {
+			t.Fatalf("idle warm probe at %d bps requested %d, want 1", capRate, got)
 		}
 	}
 }

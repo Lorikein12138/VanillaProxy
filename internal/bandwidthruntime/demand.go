@@ -18,11 +18,14 @@ type clientDemand struct {
 	pendingBytes int64
 	waiters      map[context.Context]context.CancelFunc
 
-	lastAdmitted  time.Time
-	window        time.Time
-	admittedBytes int64
-	previousBytes int64
-	pressureUntil time.Time
+	lastAdmitted    time.Time
+	window          time.Time
+	admittedBytes   int64
+	previousBytes   int64
+	olderBytes      int64
+	admittedPermits uint8
+	previousPermits uint8
+	pressureUntil   time.Time
 }
 
 func (d *clientDemand) clearHistory() {
@@ -30,6 +33,9 @@ func (d *clientDemand) clearHistory() {
 	d.window = time.Time{}
 	d.admittedBytes = 0
 	d.previousBytes = 0
+	d.olderBytes = 0
+	d.admittedPermits = 0
+	d.previousPermits = 0
 	d.pressureUntil = time.Time{}
 }
 
@@ -38,17 +44,24 @@ func (d *clientDemand) advance(now time.Time) {
 	if d.window.Equal(window) {
 		return
 	}
-	d.previousBytes = 0
 	if d.window.Add(demandWindow).Equal(window) {
+		d.olderBytes = d.previousBytes
 		d.previousBytes = d.admittedBytes
+		d.previousPermits = d.admittedPermits
+	} else {
+		d.olderBytes = 0
+		d.previousBytes = 0
+		d.previousPermits = 0
 	}
 	d.window = window
 	d.admittedBytes = 0
+	d.admittedPermits = 0
 }
 
 func (d *clientDemand) admit(now time.Time, size int) {
 	d.advance(now)
 	d.admittedBytes += min(int64(size), math.MaxInt64/8-d.admittedBytes)
+	d.admittedPermits = min(d.admittedPermits+1, 2)
 	d.lastAdmitted = now
 }
 
@@ -59,23 +72,26 @@ func (d *clientDemand) request(now time.Time, capRate, grantRate int64, idle tim
 		return 0
 	}
 
-	// Require most of one second of authorized capacity and enough real traffic
-	// to saturate the startup probe. A small packet cannot saturate a tiny grant.
 	probeRate := min(demandProbeRate, max(1, capRate/32))
+	backlogRate := min(d.pendingBytes, math.MaxInt64/8) * 8
 	if grantRate > 0 {
 		threshold := max(grantRate, probeRate)
 		threshold -= threshold / 4
-		if now.Before(d.pressureUntil) && d.pendingBytes >= 2*1024 {
+		maintaining := now.Before(d.pressureUntil) &&
+			(d.pendingBytes >= 2*1024 || backlogRate >= max(1, grantRate/4))
+		if maintaining {
 			// Keep established pressure when a substantial request is still
 			// queued and real traffic continues, even if scheduling limits goodput.
 			threshold = max(probeRate, grantRate/4)
 		}
-		threshold = max(16, threshold)
+		// Require sustained work to enter pressure: multiple successful
+		// permits in one busy window, or two adjacent busy windows. Keep the
+		// last two completed rates as evidence when polling at the bucket boundary.
 		var evidenceUntil time.Time
 		switch {
-		case currentRate >= threshold:
+		case currentRate >= threshold && (maintaining || d.admittedPermits >= 2 || previousRate >= threshold):
 			evidenceUntil = d.window.Add(3 * demandWindow)
-		case previousRate >= threshold:
+		case previousRate >= threshold && (maintaining || d.previousPermits >= 2 || d.olderBytes*8 >= threshold):
 			evidenceUntil = d.window.Add(2 * demandWindow)
 		}
 		if evidenceUntil.After(d.pressureUntil) {
@@ -88,6 +104,5 @@ func (d *clientDemand) request(now time.Time, capRate, grantRate int64, idle tim
 
 	// A whole pending chunk that needs at least one full window at the
 	// current rate keeps that rate in demand while the bucket fills.
-	backlogRate := min(d.pendingBytes, math.MaxInt64/8) * 8
 	return min(capRate, max(probeRate, backlogRate, currentRate, previousRate))
 }
