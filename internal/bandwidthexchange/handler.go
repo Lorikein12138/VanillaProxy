@@ -39,7 +39,7 @@ type pending struct {
 	challenge   bandwidthlease.Challenge
 	deadline    time.Time
 	authorityID string
-	requested   int64
+	requested   int64 // Highest rate advertised for this challenge.
 }
 
 type receipt struct {
@@ -190,6 +190,12 @@ func (h *nodeHandler) process(snapshot Snapshot, authorityID string, incoming re
 		clientID := grant.Challenge.ClientID
 		requested, activeClient := active[clientID]
 		if activeClient && grant.BitsPerSecond > requested {
+			if current, ok := h.pending[clientID]; ok && current.challenge == grant.Challenge &&
+				grant.BitsPerSecond <= current.requested {
+				// The authority replays the exact rate for a challenge. Ask for
+				// a new one so its smaller grant can replace this reservation.
+				delete(h.pending, clientID)
+			}
 			continue
 		}
 		if previous, ok := h.applied[clientID]; ok && previous.grant == grant && h.node.Applied(grant) {
@@ -222,10 +228,10 @@ func (h *nodeHandler) process(snapshot Snapshot, authorityID string, incoming re
 			}
 			entry = pending{
 				challenge: challenge, deadline: now.Add(bandwidthlease.Lifetime), authorityID: authorityID,
-				requested: client.RequestedBitsPerSecond,
 			}
-			h.pending[client.ClientID] = entry
 		}
+		entry.requested = max(entry.requested, client.RequestedBitsPerSecond)
+		h.pending[client.ClientID] = entry
 		outgoing.Demands = append(outgoing.Demands, toWire(entry.challenge, client.RequestedBitsPerSecond))
 	}
 	return outgoing, nil
