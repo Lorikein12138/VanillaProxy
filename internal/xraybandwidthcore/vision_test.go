@@ -32,6 +32,8 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/tls"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
 )
 
 func TestManagedVLESSVisionTLSMetersDirectCopy(t *testing.T) {
@@ -210,7 +212,17 @@ func testManagedVLESSWire(t *testing.T, options visionWireOptions) {
 	var uploadWire, downloadWire visionWireBytes
 	target := listenWireTCP(t)
 	defer target.Close()
-	client := startVisionWire(t, ctx, options, resolve, gate, &uploadWire, &downloadWire)
+	ipcServer, err := bandwidthipc.Listen(gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ipcServer.Close() })
+	ipcClient, err := bandwidthipc.Dial(ipcServer.Info())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ipcClient.Close() })
+	client := startVisionWire(t, ctx, options, resolve, ipcClient.Acquire, &uploadWire, &downloadWire)
 	dest := xnet.TCPDestination(xnet.LocalHostIP, xnet.Port(target.Addr().(*net.TCPAddr).Port))
 	conn, err := core.Dial(ctx, client, dest)
 	if err != nil {

@@ -36,7 +36,7 @@ fi
 git checkout --quiet --detach "$commit"
 git apply --index "$project_dir/patches/mtg-multi-bandwidth.patch"
 mkdir -p internal/vanillabandwidthipc internal/vanillalaunch
-cp "$project_dir/internal/bandwidthipc/ipc.go" internal/vanillabandwidthipc/ipc.go
+cp "$project_dir/internal/bandwidthipc/ipc.go" "$project_dir/internal/bandwidthipc/session.go" internal/vanillabandwidthipc/
 cp "$project_dir/internal/xraybandwidthchild/launch/ready.go" internal/vanillalaunch/ready.go
 
 export CGO_ENABLED=0 GOOS=linux GOARCH GOARM

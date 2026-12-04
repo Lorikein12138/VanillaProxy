@@ -290,6 +290,92 @@ func TestNodeRateChangeChargesNewBucketOnce(t *testing.T) {
 	}
 }
 
+func TestCompleteDatagramKeepsTurnAcrossLowRateRenewals(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = "client-a"
+		const rate = 9
+		const size = 65536
+		node, err := newNode("node-a", func() (time.Time, error) { return time.Now(), nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		renew := func() { applyTestRate(t, node, issueTestChallenge(t, node, id), rate) }
+		renew()
+		start := time.Now()
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			ticker := time.NewTicker(Lifetime / 2)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+					renew()
+				}
+			}
+		}()
+		times := make(chan time.Duration, 5)
+		send := func(bytes int) {
+			if err := node.Wait(t.Context(), id, bytes); err != nil {
+				t.Error(err)
+			}
+			times <- time.Since(start)
+		}
+		go send(size)
+		synctest.Wait()
+		// Continuously eligible tiny packets cannot consume the head datagram's credit.
+		for i := 0; i < 4; i++ {
+			go send(1)
+		}
+		want := (time.Duration(size)*8*time.Second + rate - 1) / rate
+		if got := <-times; got != want {
+			t.Errorf("first admission at %v; datagram matures at %v", got, want)
+		}
+		for i := 1; i <= 4; i++ {
+			want := (time.Duration(size+i)*8*time.Second + rate - 1) / rate
+			if got := <-times; got < want || got > want+time.Nanosecond {
+				t.Errorf("small admission %d at %v; want %v", i, got, want)
+			}
+		}
+	})
+}
+
+func TestCancelHeadDatagramWakesNextWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node, _ := makeTestNode(t)
+		const id = "client-a"
+		applyTestRate(t, node, issueTestChallenge(t, node, id), 8)
+		ctx, cancel := context.WithCancel(t.Context())
+		head := make(chan error, 1)
+		go func() { head <- node.Wait(ctx, id, 65536) }()
+		synctest.Wait()
+		small := make(chan error, 1)
+		go func() { small <- node.Wait(t.Context(), id, 1) }()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		select {
+		case err := <-small:
+			t.Fatalf("small packet overtook head: %v", err)
+		default:
+		}
+		cancel()
+		synctest.Wait()
+		if err := <-head; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-small:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("cancel did not hand existing credit to next waiter")
+		}
+	})
+}
+
 func TestNodeWaitPreservesChargeWhenRequestWindowExpires(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const clientID = "client-a"

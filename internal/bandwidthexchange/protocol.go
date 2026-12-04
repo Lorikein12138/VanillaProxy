@@ -36,8 +36,12 @@ type response struct {
 	Applied    []wireEntry `json:"applied"`
 }
 
-// Demand is an authenticated node's request for a rate for an eligible client.
+const activeCeilingHeader = "X-Bandwidth-Active-Ceiling"
+
+// Demand is an authenticated node's request for an eligible client. ActiveCeiling
+// allows the root to offer a higher rate when the node is the only contender.
 type Demand struct {
+	ActiveCeiling          int64
 	Challenge              bandwidthlease.Challenge
 	RequestedBitsPerSecond int64
 }
@@ -48,10 +52,11 @@ type wireEntry struct {
 	Nonce         string `json:"nonce"`
 	Sequence      uint64 `json:"sequence"`
 	BitsPerSecond *int64 `json:"bits_per_second"`
+	ActiveCeiling int64  `json:"active_ceiling,omitzero"`
 }
 
 func toWire(challenge bandwidthlease.Challenge, rate int64) wireEntry {
-	return wireEntry{challenge.ClientID, challenge.IncarnationID, challenge.Nonce, challenge.Sequence, &rate}
+	return wireEntry{challenge.ClientID, challenge.IncarnationID, challenge.Nonce, challenge.Sequence, &rate, 0}
 }
 
 func (entry wireEntry) challenge(nodeID string) bandwidthlease.Challenge {
@@ -87,7 +92,7 @@ func validEntries(entries []wireEntry) bool {
 	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if !ValidIdentity(entry.ClientID) || !validToken(entry.IncarnationID) || !validToken(entry.Nonce) ||
-			entry.Sequence == 0 || entry.BitsPerSecond == nil || *entry.BitsPerSecond < 0 {
+			entry.Sequence == 0 || entry.BitsPerSecond == nil || *entry.BitsPerSecond < 0 || entry.ActiveCeiling < 0 || (entry.ActiveCeiling != 0 && (*entry.BitsPerSecond <= 0 || entry.ActiveCeiling < *entry.BitsPerSecond)) {
 			return false
 		}
 		if _, duplicate := seen[entry.ClientID]; duplicate {

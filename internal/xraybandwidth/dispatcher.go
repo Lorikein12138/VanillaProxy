@@ -90,6 +90,8 @@ func (d *dispatcher) Dispatch(ctx context.Context, dest net.Destination) (*trans
 	packet := dest.Network == net.Network_UDP
 	inbound := newWriter(ctx, uplinkWriter, d.wait, client, packet)
 	outbound := newWriter(ctx, downlinkWriter, d.wait, client, packet)
+	inbound.forwarded = traceCounter(client, &traceUplink)
+	outbound.forwarded = traceCounter(client, &traceDownlink)
 	go func() {
 		if err := d.Dispatcher.DispatchLink(ctx, dest, &transport.Link{Reader: uplinkReader, Writer: outbound}); err != nil {
 			inbound.Interrupt()
@@ -113,6 +115,8 @@ func (d *dispatcher) DispatchLink(ctx context.Context, dest net.Destination, lin
 	packet := dest.Network == net.Network_UDP
 	reader := newReader(ctx, link.Reader, d.wait, client, packet)
 	writer := newWriter(ctx, link.Writer, d.wait, client, packet)
+	reader.forwarded = traceCounter(client, &traceUplink)
+	writer.forwarded = traceCounter(client, &traceDownlink)
 	defer reader.release()
 	defer writer.cancel()
 	if err := d.Dispatcher.DispatchLink(ctx, dest, &transport.Link{Reader: reader, Writer: writer}); err != nil {

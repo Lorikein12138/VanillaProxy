@@ -3,10 +3,16 @@ package xraybandwidth
 import (
 	"context"
 	"errors"
+	"log"
+	"os"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthtrace"
 )
 
 const (
@@ -16,13 +22,41 @@ const (
 	maxTCPChunkBytes = 48 * 1024
 )
 
+// An opt-in process-local counter distinguishes successful Xray link handoffs
+// from permits admitted by the shared node. No account or destination is logged.
+
+var (
+	traceUplink, traceDownlink atomic.Uint64
+	traceStart                 sync.Once
+)
+
+func traceCounter(client string, direction *atomic.Uint64) *atomic.Uint64 {
+	if !bandwidthtrace.Selected(client) || !bandwidthtrace.Enabled() {
+		return nil
+	}
+	traceStart.Do(func() {
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for range ticker.C {
+				if !bandwidthtrace.Enabled() {
+					return
+				}
+				log.Printf("bw_trace xray pid=%d uplink_handoff_bytes=%d downlink_handoff_bytes=%d", os.Getpid(), traceUplink.Load(), traceDownlink.Load())
+			}
+		}()
+	})
+	return direction
+}
+
 type gateWriter struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	writer buf.Writer
-	wait   Gate
-	client string
-	packet bool
+	forwarded *atomic.Uint64
+	ctx       context.Context
+	cancel    context.CancelFunc
+	writer    buf.Writer
+	wait      Gate
+	client    string
+	packet    bool
 }
 
 func newWriter(ctx context.Context, writer buf.Writer, wait Gate, client string, packet bool) *gateWriter {
@@ -46,6 +80,9 @@ func (w *gateWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
 			buf.ReleaseMulti(rest)
 			return err
 		}
+		if w.forwarded != nil {
+			w.forwarded.Add(uint64(size))
+		}
 		mb = rest
 	}
 	return nil
@@ -62,12 +99,13 @@ func (w *gateWriter) Interrupt() {
 }
 
 type gateReader struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	reader buf.Reader
-	wait   Gate
-	client string
-	packet bool
+	forwarded *atomic.Uint64
+	ctx       context.Context
+	cancel    context.CancelFunc
+	reader    buf.Reader
+	wait      Gate
+	client    string
+	packet    bool
 
 	mu      sync.Mutex
 	pending buf.MultiBuffer
@@ -115,6 +153,9 @@ func (r *gateReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
 		r.pending, r.readErr = rest, readErr
 		r.mu.Unlock()
 		readErr = nil
+	}
+	if r.forwarded != nil {
+		r.forwarded.Add(uint64(size))
 	}
 	return chunk, readErr
 }

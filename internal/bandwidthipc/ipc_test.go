@@ -35,6 +35,7 @@ func startGateWithWindow(t *testing.T, gate Gate, window time.Duration) (*Server
 }
 
 func TestAcquireRetriesPendingUntilGranted(t *testing.T) {
+	t.Setenv("VANILLA_BANDWIDTH_IPC_LEGACY", "1")
 	var calls, grants atomic.Int32
 	server, client := startGateWithWindow(t, func(ctx context.Context, id string, size int) error {
 		if id != "slow-client" || size != 8_192 {

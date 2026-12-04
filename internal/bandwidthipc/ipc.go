@@ -15,8 +15,10 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -52,15 +54,42 @@ type Info struct {
 	Token   string
 }
 
+const (
+	// Leave room for other accounts on each connection and across child processes.
+	clientAccountSlots = sessionSlots / 4
+	nodeAccountSlots   = maxPending / 8
+	capacityRetry      = 200 * time.Millisecond
+)
+
+func waitForCapacity(ctx context.Context) error {
+	timer := time.NewTimer(capacityRetry)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+var errAccountBusy = errors.New("bandwidth ipc: account permit queue is full")
+
 type Server struct {
-	info     Info
-	secret   [tokenBytes]byte
-	gate     Gate
-	window   time.Duration
-	listener net.Listener
-	http     *http.Server
-	cancel   context.CancelFunc
-	pending  chan struct{}
+	reading     chan struct{}
+	busyReplies chan struct{}
+	permitMu    sync.Mutex
+	accounts    map[string]int
+	inflight    int
+	info        Info
+	secret      [tokenBytes]byte
+	gate        Gate
+	legacyOnly  bool
+	ctx         context.Context
+	window      time.Duration
+	listener    net.Listener
+	http        *http.Server
+	cancel      context.CancelFunc
+	sessions    chan struct{}
 
 	replayMu   sync.Mutex
 	seen       map[[requestIDBytes]byte]int64
@@ -88,14 +117,19 @@ func listen(gate Gate, window time.Duration) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	server := &Server{
-		info:     Info{Address: listener.Addr().String(), Token: base64.RawURLEncoding.EncodeToString(secret[:])},
-		secret:   secret,
-		gate:     gate,
-		window:   window,
-		listener: listener,
-		cancel:   cancel,
-		pending:  make(chan struct{}, maxPending),
-		seen:     make(map[[requestIDBytes]byte]int64),
+		info:        Info{Address: listener.Addr().String(), Token: base64.RawURLEncoding.EncodeToString(secret[:])},
+		secret:      secret,
+		gate:        gate,
+		legacyOnly:  os.Getenv("VANILLA_BANDWIDTH_IPC_LEGACY") == "1",
+		ctx:         ctx,
+		window:      window,
+		listener:    listener,
+		cancel:      cancel,
+		sessions:    make(chan struct{}, sessionSlots),
+		reading:     make(chan struct{}, maxPending),
+		busyReplies: make(chan struct{}, maxPending),
+		accounts:    make(map[string]int),
+		seen:        make(map[[requestIDBytes]byte]int64),
 	}
 	server.http = &http.Server{
 		Handler:           http.HandlerFunc(server.servePermit),
@@ -124,7 +158,32 @@ func (s *Server) Close() error {
 	return err
 }
 
+func (s *Server) takePermit(id string) bool {
+	s.permitMu.Lock()
+	defer s.permitMu.Unlock()
+	if s.inflight >= maxPending || s.accounts[id] >= nodeAccountSlots {
+		return false
+	}
+	s.inflight++
+	s.accounts[id]++
+	return true
+}
+
+func (s *Server) releasePermit(id string) {
+	s.permitMu.Lock()
+	defer s.permitMu.Unlock()
+	s.inflight--
+	s.accounts[id]--
+	if s.accounts[id] == 0 {
+		delete(s.accounts, id)
+	}
+}
+
 func (s *Server) servePermit(w http.ResponseWriter, r *http.Request) {
+	if !s.legacyOnly && r.RequestURI == sessionPath && r.Method == http.MethodGet {
+		s.serveSession(w, r)
+		return
+	}
 	if r.RequestURI != permitPath || r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -140,13 +199,13 @@ func (s *Server) servePermit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	select {
-	case s.pending <- struct{}{}:
-		defer func() { <-s.pending }()
+	case s.reading <- struct{}{}:
 	default:
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	<-s.reading
 	if err != nil || int64(len(body)) != r.ContentLength {
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -165,6 +224,28 @@ func (s *Server) servePermit(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusConflict)
 		return
 	}
+	// Advertise on a verified pending response too: the first low-rate datagram
+	// can then stay queued across legacy retry windows on the new session.
+	if !s.legacyOnly {
+		w.Header().Set(sessionHeader, "1")
+	}
+	if !s.takePermit(clientID) {
+		// Pace legacy clients here: older releases immediately repeat a signed
+		// pending response. These waiters do not occupy gate slots.
+		select {
+		case s.busyReplies <- struct{}{}:
+			defer func() { <-s.busyReplies }()
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if waitForCapacity(r.Context()) == nil {
+			w.Header().Set(permitProof, authenticate(s.secret, "pending", body))
+			w.WriteHeader(http.StatusAccepted)
+		}
+		return
+	}
+	defer s.releasePermit(clientID)
 	ctx, cancel := context.WithTimeoutCause(r.Context(), s.window, errPermitWindowElapsed)
 	defer cancel()
 	if r.Context().Err() != nil {
@@ -213,12 +294,22 @@ func (s *Server) useRequestID(id [requestIDBytes]byte, now int64) bool {
 	return true
 }
 
+type accountQueue struct {
+	slots chan struct{}
+	users int // active plus queued callers
+}
 type Client struct {
-	address   string
-	secret    [tokenBytes]byte
-	transport *http.Transport
-	ctx       context.Context
-	cancel    context.CancelFunc
+	queueMu         sync.Mutex
+	queues          map[string]*accountQueue
+	supportsSession atomic.Bool
+	sessionMu       sync.Mutex
+	session         *permitSession
+	dialing         chan struct{}
+	address         string
+	secret          [tokenBytes]byte
+	transport       *http.Transport
+	ctx             context.Context
+	cancel          context.CancelFunc
 }
 
 // Dial validates a local capability and prepares a reusable client. It does
@@ -238,6 +329,7 @@ func Dial(info Info) (*Client, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	return &Client{
+		queues:  make(map[string]*accountQueue),
 		address: info.Address,
 		secret:  [tokenBytes]byte(secret),
 		transport: &http.Transport{
@@ -251,6 +343,39 @@ func Dial(info Info) (*Client, error) {
 	}, nil
 }
 
+// Wait for an account slot before touching shared transport capacity. Waiters
+// hold no socket or node budget and honor context cancellation immediately.
+func (c *Client) enterAccount(ctx context.Context, id string) (*accountQueue, error) {
+	c.queueMu.Lock()
+	q := c.queues[id]
+	if q == nil {
+		q = &accountQueue{slots: make(chan struct{}, clientAccountSlots)}
+		c.queues[id] = q
+	}
+	if q.users >= clientAccountSlots+sessionSlots {
+		c.queueMu.Unlock()
+		return nil, errAccountBusy
+	}
+	q.users++
+	c.queueMu.Unlock()
+	select {
+	case q.slots <- struct{}{}:
+		return q, nil
+	case <-ctx.Done():
+		c.leaveAccount(id, q)
+		return nil, ctx.Err()
+	}
+}
+
+func (c *Client) leaveAccount(id string, q *accountQueue) {
+	c.queueMu.Lock()
+	defer c.queueMu.Unlock()
+	q.users--
+	if q.users == 0 {
+		delete(c.queues, id)
+	}
+}
+
 // Acquire returns nil only when the server grants the requested bytes.
 func (c *Client) Acquire(ctx context.Context, clientID string, size int) error {
 	if !validPermit(clientID, size) {
@@ -260,12 +385,36 @@ func (c *Client) Acquire(ctx context.Context, clientID string, size int) error {
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer stop()
+	q, err := c.enterAccount(ctx, clientID)
+	for errors.Is(err, errAccountBusy) {
+		if err = waitForCapacity(ctx); err != nil {
+			return err
+		}
+		q, err = c.enterAccount(ctx, clientID)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { <-q.slots; c.leaveAccount(clientID, q) }()
 	for {
 		if err := c.ctx.Err(); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if c.supportsSession.Load() {
+			err := c.acquireSession(ctx, clientID, size)
+			if err != nil && c.ctx.Err() != nil {
+				return c.ctx.Err()
+			}
+			if !errors.Is(err, errAccountBusy) {
+				return err
+			}
+			if err = waitForCapacity(ctx); err != nil {
+				return err
+			}
+			continue
 		}
 		pending, err := c.requestPermit(ctx, clientID, size)
 		if err != nil {
@@ -314,12 +463,20 @@ func (c *Client) requestPermit(ctx context.Context, clientID string, size int) (
 	if len(proof) != 1 || !hmac.Equal([]byte(proof[0]), []byte(authenticate(c.secret, purpose, body))) {
 		return false, fmt.Errorf("bandwidth ipc: server did not authenticate the %s response", purpose)
 	}
+	if response.Header.Get(sessionHeader) == "1" {
+		c.supportsSession.Store(true)
+	}
 	return response.StatusCode == http.StatusAccepted, nil
 }
 
 // Close cancels outstanding requests and discards the client's idle connections.
 func (c *Client) Close() error {
 	c.cancel()
+	c.sessionMu.Lock()
+	if c.session != nil {
+		c.session.conn.Close()
+	}
+	c.sessionMu.Unlock()
 	c.transport.CloseIdleConnections()
 	return nil
 }
