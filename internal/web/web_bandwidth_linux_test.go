@@ -105,9 +105,6 @@ func TestBandwidthStockProcessPreflight(t *testing.T) {
 		{name: "unrelated process inaccessible cmdline", exe: otherMTG, cwd: otherInstall, command: mtgArgs, failedPath: "cmdline", readError: fs.ErrPermission},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if test.name == "linked replaced Xray" && linkErr != nil {
-				t.Skip(linkErr)
-			}
 			status := test.status
 			if status == "" {
 				status = ownedStatus
