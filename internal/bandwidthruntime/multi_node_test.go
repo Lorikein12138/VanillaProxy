@@ -113,15 +113,19 @@ func (peer testBandwidthPeer) currentRate(clientID string) int64 {
 	return grant.BitsPerSecond
 }
 
-func (peer testBandwidthPeer) admitGrantWindow(t *testing.T, clientID string) {
+func (peer testBandwidthPeer) admitGrantWindow(t *testing.T, clientIDs ...string) {
 	t.Helper()
 	peer.node.mu.Lock()
 	defer peer.node.mu.Unlock()
-	demand := peer.node.demand[clientID]
-	if demand == nil {
-		t.Fatal("client has not sent traffic")
+	now := peer.node.observeTimeLocked()
+	for _, clientID := range clientIDs {
+		demand := peer.node.demand[clientID]
+		if demand == nil {
+			t.Fatal("client has not sent traffic")
+		}
+		admitDemandSample(demand, now, peer.currentRate(clientID))
 	}
-	demand.admit(peer.node.observeTimeLocked(), int(peer.currentRate(clientID)/8))
+	peer.node.now = func() time.Time { return now.Add(demandWindow) }
 }
 
 func pollTestBandwidthPeer(t *testing.T, ctx context.Context, poller *Poller, nodeID string, peers []testBandwidthPeer, caps map[string]int64) {
@@ -179,13 +183,9 @@ func TestTwoNodesShareClientCapOverTLS(t *testing.T) {
 	for _, permit := range completed {
 		waitTestPermit(t, ctx, permit)
 	}
-	for _, peer := range nodes {
-		for clientID := range caps {
-			peer.admitGrantWindow(t, clientID)
-		}
-	}
-	for range 4 {
+	for range 24 {
 		for _, peer := range nodes {
+			peer.admitGrantWindow(t, sharedClient, otherClient)
 			pollTestBandwidthPeer(t, ctx, poller, peer.id, nodes, caps)
 			if nodes[0].currentRate(sharedClient) > 60*mbps || nodes[0].currentRate(otherClient) > 20*mbps {
 				t.Fatal("node A exceeded its physical cap")
@@ -226,22 +226,25 @@ func TestTwoUncappedNodesRebalanceOverTLS(t *testing.T) {
 	poll(a)
 	assertRates(demandProbeRate, 0)
 	waitTestPermit(t, ctx, aPermit)
-	a.admitGrantWindow(t, sharedClient)
-	poll(a)
-	poll(a)
+	for range 20 {
+		a.admitGrantWindow(t, sharedClient)
+		poll(a)
+	}
 	assertRates(total, 0)
 
 	bPermit := b.startPermit(t, ctx, sharedClient)
 	poll(b)
 	assertRates(total, 0)
 	for range 4 {
+		a.admitGrantWindow(t, sharedClient)
 		poll(a)
 		poll(b)
 	}
 	assertRates(total-demandProbeRate, demandProbeRate)
 	waitTestPermit(t, ctx, bPermit)
-	b.admitGrantWindow(t, sharedClient)
-	for range 4 {
+	for range 22 {
+		a.admitGrantWindow(t, sharedClient)
+		b.admitGrantWindow(t, sharedClient)
 		poll(a)
 		poll(b)
 	}
@@ -266,7 +269,8 @@ func TestTwoUncappedNodesRebalanceOverTLS(t *testing.T) {
 	assertRates(total/2, 0)
 
 	// Retrying the same grant can recover the receipt after demand disappears.
-	for range 3 {
+	for range 12 {
+		a.admitGrantWindow(t, sharedClient)
 		poll(b)
 		poll(a)
 	}
@@ -302,7 +306,6 @@ func testSparseNodeOverTLS(t *testing.T, total, probe, minSaturated int64, spars
 	waitTestPermit(t, ctx, bPermit)
 
 	for tick := 1; tick <= 32; tick++ {
-		advanceDemandClock(a.node, time.Second)
 		advanceDemandClock(b.node, time.Second)
 		a.admitGrantWindow(t, sharedClient)
 		// Complete one isolated permit just before and just after different polls.
@@ -320,7 +323,7 @@ func testSparseNodeOverTLS(t *testing.T, total, probe, minSaturated int64, spars
 		if got := b.currentRate(sharedClient); got > probe {
 			t.Fatalf("tick %d: sparse node grant = %d bps, want at most %d", tick, got, probe)
 		}
-		if got := a.currentRate(sharedClient); tick > 4 && got < minSaturated {
+		if got := a.currentRate(sharedClient); tick > 20 && got < minSaturated {
 			t.Fatalf("tick %d: saturated node grant = %d bps, want at least %d", tick, got, minSaturated)
 		}
 	}

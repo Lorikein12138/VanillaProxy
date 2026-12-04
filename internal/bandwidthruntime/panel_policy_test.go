@@ -69,9 +69,10 @@ func TestPanelBandwidthPolicyControlsSharedLeaseAuthority(t *testing.T) {
 	pollTestBandwidthPeer(t, ctx, poller, nodeA, nodes, caps)
 	pollTestBandwidthPeer(t, ctx, poller, nodeA, nodes, caps)
 	waitTestPermit(t, ctx, first)
-	nodes[0].admitGrantWindow(t, sharedClient)
-	pollTestBandwidthPeer(t, ctx, poller, nodeA, nodes, caps)
-	pollTestBandwidthPeer(t, ctx, poller, nodeA, nodes, caps)
+	for range 24 {
+		nodes[0].admitGrantWindow(t, sharedClient)
+		pollTestBandwidthPeer(t, ctx, poller, nodeA, nodes, caps)
+	}
 	if got := nodes[0].currentRate(sharedClient); got != dynamicTotal {
 		t.Fatalf("node A grant = %d, want %d with explicit zero node override", got, dynamicTotal)
 	}
@@ -82,9 +83,9 @@ func TestPanelBandwidthPolicyControlsSharedLeaseAuthority(t *testing.T) {
 		}
 	}
 	waitTestPermit(t, ctx, second)
-	nodes[1].admitGrantWindow(t, sharedClient)
-	for range 4 {
+	for range 32 {
 		for _, peer := range nodes {
+			peer.admitGrantWindow(t, sharedClient)
 			pollTestBandwidthPeer(t, ctx, poller, peer.id, nodes, caps)
 		}
 	}

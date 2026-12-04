@@ -4,12 +4,30 @@ import (
 	"context"
 	"math"
 	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidth"
 )
 
 const (
-	demandWindow    = time.Second
-	demandProbeRate = 64_000
+	demandWindow          = time.Second
+	demandProbeRate       = 64_000
+	maxColdBacklog        = 8 * bandwidth.MaxChunkBytes
+	demandProbeApplyLimit = 6 * demandWindow
 )
+
+type demandSample struct {
+	bytes   int64
+	grant   int64
+	permits uint8
+}
+
+type demandReduction struct {
+	grant      int64
+	admitted   int64
+	target     int64
+	deadline   time.Time
+	retryAfter time.Time
+}
 
 // A clientDemand is owned by the node lock. Policy withdrawal retires this
 // entire instance so waiters cannot affect a replacement with the same ID.
@@ -18,25 +36,21 @@ type clientDemand struct {
 	pendingBytes int64
 	waiters      map[context.Context]context.CancelFunc
 
-	lastAdmitted    time.Time
-	window          time.Time
-	admittedBytes   int64
-	previousBytes   int64
-	olderBytes      int64
-	admittedPermits uint8
-	previousPermits uint8
-	pressureUntil   time.Time
+	lastAdmitted time.Time
+	window       time.Time
+	current      demandSample
+	previous     demandSample
+	older        demandSample
+	grant        int64
+	requested    int64
+	probedGrant  int64
+	probeTarget  int64
+	probeUntil   time.Time
+	reduction    demandReduction
 }
 
 func (d *clientDemand) clearHistory() {
-	d.lastAdmitted = time.Time{}
-	d.window = time.Time{}
-	d.admittedBytes = 0
-	d.previousBytes = 0
-	d.olderBytes = 0
-	d.admittedPermits = 0
-	d.previousPermits = 0
-	d.pressureUntil = time.Time{}
+	*d = clientDemand{pending: d.pending, pendingBytes: d.pendingBytes, waiters: d.waiters}
 }
 
 func (d *clientDemand) advance(now time.Time) {
@@ -44,65 +58,166 @@ func (d *clientDemand) advance(now time.Time) {
 	if d.window.Equal(window) {
 		return
 	}
-	if d.window.Add(demandWindow).Equal(window) {
-		d.olderBytes = d.previousBytes
-		d.previousBytes = d.admittedBytes
-		d.previousPermits = d.admittedPermits
-	} else {
-		d.olderBytes = 0
-		d.previousBytes = 0
-		d.previousPermits = 0
+	switch window.Sub(d.window) {
+	case demandWindow:
+		d.older, d.previous = d.previous, d.current
+	case 2 * demandWindow:
+		d.older, d.previous = d.current, demandSample{}
+		d.probeUntil = time.Time{}
+		d.reduction = demandReduction{}
+	default:
+		d.older, d.previous = demandSample{}, demandSample{}
+		d.probeUntil = time.Time{}
+		d.reduction = demandReduction{}
 	}
 	d.window = window
-	d.admittedBytes = 0
-	d.admittedPermits = 0
+	d.current = demandSample{grant: d.grant}
+}
+
+// A window that straddles an applied rate change cannot prove saturation.
+func (d *clientDemand) observeGrant(now time.Time, rate int64) {
+	d.advance(now)
+	if d.grant == rate {
+		return
+	}
+	if rate > d.grant && d.grant == d.probedGrant && now.Before(d.probeUntil) {
+		// The speculative target has served its purpose. Hold only the applied
+		// rate while two complete windows can measure it after this change.
+		d.probeTarget = rate
+		d.probeUntil = d.window.Add(3 * demandWindow)
+	} else if rate < d.grant {
+		d.probeUntil = time.Time{}
+	}
+	d.grant = rate
+	d.current.grant = 0
+	if now.Equal(d.window) && d.current.permits == 0 {
+		d.current.grant = rate
+	}
+	if rate == 0 {
+		d.probeUntil = time.Time{}
+		d.probedGrant = 0
+		d.reduction = demandReduction{}
+	}
+}
+
+func (d *clientDemand) stopProbe() {
+	d.probeUntil = time.Time{}
+	d.probedGrant = d.grant
+	d.reduction = demandReduction{}
 }
 
 func (d *clientDemand) admit(now time.Time, size int) {
 	d.advance(now)
-	d.admittedBytes += min(int64(size), math.MaxInt64/8-d.admittedBytes)
-	d.admittedPermits = min(d.admittedPermits+1, 2)
+	d.current.bytes += min(int64(size), math.MaxInt64/8-d.current.bytes)
+	d.current.permits = min(d.current.permits+1, 2)
 	d.lastAdmitted = now
 }
 
 func (d *clientDemand) request(now time.Time, capRate, grantRate int64, idle time.Duration) int64 {
-	d.advance(now)
-	currentRate, previousRate := d.admittedBytes*8, d.previousBytes*8
-	if d.pending == 0 && !now.Before(d.lastAdmitted.Add(idle)) && currentRate == 0 && previousRate == 0 {
+	d.observeGrant(now, grantRate)
+	if d.pending == 0 && !now.Before(d.lastAdmitted.Add(idle)) {
 		return 0
 	}
 
 	probeRate := min(demandProbeRate, max(1, capRate/32))
-	backlogRate := min(d.pendingBytes, math.MaxInt64/8) * 8
-	if grantRate > 0 {
-		threshold := max(grantRate, probeRate)
-		threshold -= threshold / 4
-		maintaining := now.Before(d.pressureUntil) &&
-			(d.pendingBytes >= 2*1024 || backlogRate >= max(1, grantRate/4))
-		if maintaining {
-			// Keep established pressure when a substantial request is still
-			// queued and real traffic continues, even if scheduling limits goodput.
-			threshold = max(probeRate, grantRate/4)
-		}
-		// Require sustained work to enter pressure: multiple successful
-		// permits in one busy window, or two adjacent busy windows. Keep the
-		// last two completed rates as evidence when polling at the bucket boundary.
-		var evidenceUntil time.Time
-		switch {
-		case currentRate >= threshold && (maintaining || d.admittedPermits >= 2 || previousRate >= threshold):
-			evidenceUntil = d.window.Add(3 * demandWindow)
-		case previousRate >= threshold && (maintaining || d.previousPermits >= 2 || d.olderBytes*8 >= threshold):
-			evidenceUntil = d.window.Add(2 * demandWindow)
-		}
-		if evidenceUntil.After(d.pressureUntil) {
-			d.pressureUntil = evidenceUntil
-		}
+	backlogLimit := int64(bandwidth.MaxChunkBytes)
+	if grantRate == 0 && d.lastAdmitted.IsZero() {
+		backlogLimit = maxColdBacklog
 	}
-	if now.Before(d.pressureUntil) {
-		return capRate
+	backlogRate := min(d.pendingBytes, backlogLimit) * 8
+	if d.pending == 0 && d.current.permits == 0 && d.previous.permits == 0 {
+		d.probeUntil = time.Time{}
+		d.reduction = demandReduction{}
 	}
 
-	// A whole pending chunk that needs at least one full window at the
-	// current rate keeps that rate in demand while the bucket fills.
-	return min(capRate, max(probeRate, backlogRate, currentRate, previousRate))
+	measured := max(d.previous.bytes, d.older.bytes) * 8
+	admitted := min(capRate, measured)
+	if d.previous.permits+d.older.permits >= 2 {
+		admitted += min(admitted/4, capRate-admitted)
+	}
+	// A permit can finish between polls and briefly leave no pending work.
+	// Bytes from this partial window provide a floor, never growth evidence.
+	wanted := max(probeRate, backlogRate, admitted, min(grantRate, d.current.bytes*8))
+	if grantRate > 0 && grantRate <= backlogRate && admitted == 0 {
+		// Let a large pending grant finish accumulating credit at low rates.
+		wanted = grantRate
+	}
+	if d.pending > 0 && d.previous.grant == grantRate && d.previous.permits > 0 && d.older.grant != grantRate {
+		wanted = max(wanted, grantRate)
+	}
+	if d.previous.saturated(grantRate) {
+		if d.older.saturated(grantRate) {
+			wanted = max(wanted, grantRate)
+			if grantRate < capRate && grantRate != d.probedGrant {
+				d.probedGrant = grantRate
+				d.probeTarget = grantRate + min(capRate-grantRate, 3*min(grantRate, math.MaxInt64/3))
+				if grantRate <= maxColdBacklog*8 {
+					// A measured, saturated startup grant can make one larger
+					// step without spending several seconds on interim rates.
+					d.probeTarget = capRate
+				}
+				// Reassignment may require another peer to apply and acknowledge
+				// a smaller grant before this peer can receive the reserved rate.
+				d.probeUntil = d.window.Add(demandProbeApplyLimit)
+			}
+		} else {
+			// Give a newly saturated grant another full sample before growing.
+			wanted = grantRate
+		}
+	}
+	if now.Before(d.probeUntil) {
+		wanted = max(wanted, d.probeTarget)
+	} else {
+		wanted = d.tryReduction(now, grantRate, measured, wanted)
+	}
+	if grantRate > 0 && admitted > 0 && d.requested > 0 &&
+		wanted >= d.requested-d.requested/10 && wanted <= d.requested+min(d.requested/10, math.MaxInt64-d.requested) {
+		wanted = d.requested
+	}
+	d.requested = min(capRate, wanted)
+	return d.requested
+}
+
+// A local reduction that also reduces admitted traffic is worth undoing.
+// A stable offered rate survives the reduction and needs no protection.
+func (d *clientDemand) tryReduction(now time.Time, grant, measured, wanted int64) int64 {
+	r := &d.reduction
+	settled := grant > 0 && d.previous.grant == grant && d.older.grant == grant
+	if !r.retryAfter.IsZero() {
+		restored := grant >= r.grant-r.grant/10
+		if now.Before(r.retryAfter) && (restored || now.Before(r.deadline)) &&
+			!(restored && settled && measured < r.admitted-r.admitted/6) {
+			return max(wanted, r.grant)
+		}
+		*r = demandReduction{}
+	}
+	if !now.Before(r.deadline) {
+		*r = demandReduction{}
+	}
+	if !settled || d.pending == 0 || measured == 0 {
+		return max(wanted, r.target)
+	}
+	if r.grant > grant {
+		// Only compare a grant near our request. A smaller allocation due to
+		// another node's demand is not a local rate trial.
+		if grant >= r.target-r.target/10 && grant-r.target <= r.target/10 &&
+			measured < r.admitted-r.admitted/6 {
+			r.deadline = d.window.Add(4 * demandWindow)
+			r.retryAfter = d.window.Add(30 * demandWindow)
+			return max(wanted, r.grant)
+		}
+		*r = demandReduction{}
+	}
+	if r.grant == 0 && wanted < grant-grant/6 {
+		*r = demandReduction{grant: grant, admitted: measured, target: wanted, deadline: d.window.Add(6 * demandWindow)}
+	}
+	return wanted
+}
+
+func (s demandSample) saturated(rate int64) bool {
+	if rate <= 0 || s.grant != rate || s.permits == 0 {
+		return false
+	}
+	// Each successful byte represents eight bits at this sampling interval.
+	return rate < 16 || s.bytes*8 >= rate-rate/8
 }
