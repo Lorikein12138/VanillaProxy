@@ -283,8 +283,7 @@ func (n *Node) installPolicyLocked(state *nodePolicyState) {
 		}
 		_, remainsAutomatic := state.managed[id]
 		if rate := state.rates[id]; rate < oldRate || (wasAutomatic && !remainsAutomatic) {
-			n.leases.Revoke(id)
-			delete(n.demand, id)
+			n.revokeClientLocked(id)
 		}
 	}
 	n.clientRates = state.rates

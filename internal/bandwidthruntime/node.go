@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidth"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
@@ -51,7 +52,8 @@ type Node struct {
 
 	mu       sync.Mutex
 	lastWall time.Time
-	demand   map[string]time.Time
+	demand   map[string]*clientDemand
+	now      func() time.Time
 	changed  chan struct{}
 	closed   bool
 	close    sync.Once
@@ -83,7 +85,8 @@ func StartNode(config NodeConfig) (*Node, error) {
 		clientIDs:      make([]string, 0, len(config.ClientRates)),
 		demandIdle:     config.DemandIdle,
 		activationWait: config.ActivationWait,
-		demand:         make(map[string]time.Time),
+		demand:         make(map[string]*clientDemand),
+		now:            time.Now,
 		changed:        make(chan struct{}),
 	}
 	for clientID, rate := range config.ClientRates {
@@ -132,6 +135,9 @@ func (n *Node) Close() error {
 		n.mu.Lock()
 		n.closed = true
 		close(n.changed)
+		for clientID := range n.clientRates {
+			n.revokeClientLocked(clientID)
+		}
 		n.mu.Unlock()
 		n.closeErr = n.ipc.Close()
 	})
@@ -139,10 +145,11 @@ func (n *Node) Close() error {
 }
 
 func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) error {
+	n.mu.Lock()
 	if err := ctx.Err(); err != nil {
+		n.mu.Unlock()
 		return err
 	}
-	n.mu.Lock()
 	if n.closed {
 		n.mu.Unlock()
 		return errNodeClosed
@@ -151,7 +158,32 @@ func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) e
 		n.mu.Unlock()
 		return bandwidthlease.ErrNoActiveLease
 	}
-	n.demand[clientID] = n.observeTimeLocked().Add(n.demandIdle)
+	if payloadBytes < 0 || payloadBytes > bandwidth.MaxChunkBytes {
+		n.mu.Unlock()
+		return bandwidth.ErrInvalidChunk
+	}
+	var demand *clientDemand
+	var permit context.Context
+	if payloadBytes > 0 {
+		demand = n.demand[clientID]
+		if demand == nil {
+			demand = &clientDemand{}
+			n.demand[clientID] = demand
+		}
+		demand.pending++
+		demand.pendingBytes += int64(payloadBytes)
+		if n.policy != nil {
+			// Revoke must also stop waiters that could retry into a replacement lease.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			permit = ctx
+			if demand.waiters == nil {
+				demand.waiters = make(map[context.Context]context.CancelFunc)
+			}
+			demand.waiters[permit] = cancel
+		}
+	}
 	changed := n.changed
 	n.mu.Unlock()
 
@@ -164,35 +196,52 @@ func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) e
 			activation.Stop()
 		}
 	}()
+	var err error
 	for {
-		err := n.leases.Wait(ctx, clientID, payloadBytes)
+		err = n.leases.Wait(ctx, clientID, payloadBytes)
 		n.mu.Lock()
-		closed := n.closed
 		_, managed := n.clientRates[clientID]
+		if n.closed || !managed || (demand != nil && n.demand[clientID] != demand) ||
+			!errors.Is(err, bandwidthlease.ErrNoActiveLease) {
+			break
+		}
+		nextChanged := n.changed
 		n.mu.Unlock()
-		if closed {
-			return errNodeClosed
-		}
-		if !managed {
-			return bandwidthlease.ErrNoActiveLease
-		}
-		if !errors.Is(err, bandwidthlease.ErrNoActiveLease) {
-			return err
-		}
 		if activation == nil {
 			activation = time.NewTimer(n.activationWait)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			err = ctx.Err()
 		case <-activation.C:
-			return bandwidthlease.ErrNoActiveLease
+			err = bandwidthlease.ErrNoActiveLease
 		case <-changed:
-			n.mu.Lock()
-			changed = n.changed
-			n.mu.Unlock()
+			changed = nextChanged
+			continue
+		}
+		n.mu.Lock()
+		break
+	}
+	defer n.mu.Unlock()
+	currentDemand := demand != nil && n.demand[clientID] == demand
+	if n.closed {
+		err = errNodeClosed
+	} else if _, managed := n.clientRates[clientID]; !managed || (demand != nil && !currentDemand) {
+		err = bandwidthlease.ErrNoActiveLease
+	}
+	if demand != nil {
+		delete(demand.waiters, permit)
+		demand.pending--
+		demand.pendingBytes -= int64(payloadBytes)
+		if err == nil {
+			now := n.observeTimeLocked()
+			demand.admit(now, payloadBytes)
+		}
+		if currentDemand && demand.pending == 0 && demand.lastAdmitted.IsZero() {
+			delete(n.demand, clientID)
 		}
 	}
+	return err
 }
 
 func (n *Node) withSnapshot(ctx context.Context, _ string, use func(bandwidthexchange.Snapshot) error) error {
@@ -207,15 +256,17 @@ func (n *Node) withSnapshot(ctx context.Context, _ string, use func(bandwidthexc
 	now := n.observeTimeLocked()
 	clients := make([]bandwidthexchange.ClientDemand, 0, len(n.demand))
 	for _, clientID := range n.clientIDs {
-		deadline := n.demand[clientID]
-		if !now.Before(deadline) || !now.Round(0).Before(deadline.Round(0)) {
-			delete(n.demand, clientID)
-			if _, active := n.leases.Current(clientID); active {
-				clients = append(clients, bandwidthexchange.ClientDemand{ClientID: clientID})
-			}
-			continue
+		grant, active := n.leases.Current(clientID)
+		var requested int64
+		if demand := n.demand[clientID]; demand != nil {
+			requested = demand.request(now, n.clientRates[clientID], grant.BitsPerSecond, n.demandIdle)
 		}
-		clients = append(clients, bandwidthexchange.ClientDemand{ClientID: clientID, RequestedBitsPerSecond: n.clientRates[clientID]})
+		if requested == 0 {
+			delete(n.demand, clientID)
+		}
+		if requested > 0 || active {
+			clients = append(clients, bandwidthexchange.ClientDemand{ClientID: clientID, RequestedBitsPerSecond: requested})
+		}
 	}
 	if err := use(bandwidthexchange.Snapshot{Generation: n.generation, Clients: clients}); err != nil {
 		return err
@@ -226,11 +277,23 @@ func (n *Node) withSnapshot(ctx context.Context, _ string, use func(bandwidthexc
 }
 
 func (n *Node) observeTimeLocked() time.Time {
-	now := time.Now()
+	now := n.now()
 	wall := now.Round(0)
 	if wall.Before(n.lastWall) {
-		clear(n.demand)
+		for _, demand := range n.demand {
+			demand.clearHistory()
+		}
 	}
 	n.lastWall = wall
 	return now
+}
+
+func (n *Node) revokeClientLocked(clientID string) {
+	if demand := n.demand[clientID]; demand != nil {
+		for _, cancel := range demand.waiters {
+			cancel()
+		}
+		delete(n.demand, clientID)
+	}
+	n.leases.Revoke(clientID)
 }

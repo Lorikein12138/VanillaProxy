@@ -217,6 +217,53 @@ func TestExchangeReissuesPendingOnZeroCrossings(t *testing.T) {
 	}
 }
 
+func TestExchangeReissuesOnlyThePendingChallengeWithAnOversizedGrant(t *testing.T) {
+	node, server, target, snapshot := exchangeFixture(t)
+	ctx := t.Context()
+	setDemand := func(rate int64) {
+		snapshot.Store(&Snapshot{
+			Generation: target.Generation,
+			Clients:    []ClientDemand{{ClientID: "client-1", RequestedBitsPerSecond: rate}},
+		})
+	}
+
+	first := exchangeOne(t, server, target)
+	setDemand(30_000)
+	if next := exchangeOne(t, server, target); next.Challenge != first.Challenge || next.RequestedBitsPerSecond != 30_000 {
+		t.Fatalf("smaller demand without a grant changed the challenge: %+v", next)
+	}
+	fitting := bandwidthlease.Grant{Challenge: first.Challenge, BitsPerSecond: 20_000}
+	demands, applied, err := ExchangeWithApplied(ctx, server.Client(), target, []bandwidthlease.Grant{fitting})
+	if err != nil || len(demands) != 1 || !slices.Equal(applied, []bandwidthlease.Grant{fitting}) {
+		t.Fatalf("smaller demand rejected its fitting grant: %v, %v, %v", demands, applied, err)
+	}
+	pending := demands[0].Challenge
+	setDemand(35_000)
+	if next := exchangeOne(t, server, target); next.Challenge != pending || next.RequestedBitsPerSecond != 35_000 {
+		t.Fatalf("growing demand replaced its pending challenge: %+v", next)
+	}
+	oversized := bandwidthlease.Grant{Challenge: pending, BitsPerSecond: 35_000}
+	setDemand(10_000)
+	demands, applied, err = ExchangeWithApplied(ctx, server.Client(), target, []bandwidthlease.Grant{oversized})
+	if err != nil || len(demands) != 1 || demands[0].Challenge.Sequence <= oversized.Challenge.Sequence || len(applied) != 0 {
+		t.Fatalf("oversized pending grant did not issue a fresh challenge: %v, %v, %v", demands, applied, err)
+	}
+	replacement := bandwidthlease.Grant{Challenge: demands[0].Challenge, BitsPerSecond: 10_000}
+	for _, obsolete := range []bandwidthlease.Grant{oversized, fitting} {
+		demands, applied, err = ExchangeWithApplied(ctx, server.Client(), target, []bandwidthlease.Grant{obsolete})
+		if err != nil || len(demands) != 1 || demands[0].Challenge != replacement.Challenge || len(applied) != 0 {
+			t.Fatalf("obsolete grant replaced the newer pending challenge or changed receipts: %v, %v, %v", demands, applied, err)
+		}
+	}
+	if current, ok := node.Current("client-1"); !ok || current != fitting {
+		t.Fatalf("rejected grant changed the current lease: %+v, %v", current, ok)
+	}
+	_, applied, err = ExchangeWithApplied(ctx, server.Client(), target, []bandwidthlease.Grant{replacement})
+	if err != nil || !slices.Equal(applied, []bandwidthlease.Grant{replacement}) {
+		t.Fatalf("fresh smaller grant was not applied: %v, %v", applied, err)
+	}
+}
+
 func TestExchangeRejectsWrongAuthorizationAndPriorGeneration(t *testing.T) {
 	node, server, target, snapshot := exchangeFixture(t)
 	first := exchangeOne(t, server, target)

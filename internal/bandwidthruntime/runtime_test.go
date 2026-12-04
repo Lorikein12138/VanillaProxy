@@ -19,7 +19,7 @@ func authorizeTestRoot(r *http.Request) (string, bool) {
 
 func TestManagedTrafficStopsAfterControllerIsUnreachable(t *testing.T) {
 	t.Parallel()
-	rates := map[string]int64{"managed": 40_000}
+	rates := map[string]int64{"managed": mbps}
 	node, err := StartNode(NodeConfig{
 		NodeID: "node-1", Generation: "gen-1", ClientRates: rates, Authorize: authorizeTestRoot,
 		DemandIdle: 12 * time.Second, ActivationWait: time.Second,

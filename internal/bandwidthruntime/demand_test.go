@@ -1,0 +1,270 @@
+package bandwidthruntime
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidth"
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
+)
+
+func advanceDemandClock(node *Node, elapsed time.Duration) {
+	node.mu.Lock()
+	now := node.now().Add(elapsed)
+	node.now = func() time.Time { return now }
+	node.mu.Unlock()
+}
+
+func startDemandTestNode(t *testing.T, config NodeConfig) *Node {
+	t.Helper()
+	config.NodeID, config.Generation, config.Authorize = nodeA, testGeneration, authorizeTestRoot
+	node, err := StartNode(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.now = func() time.Time { return time.Unix(10, 0) }
+	t.Cleanup(func() { _ = node.Close() })
+	return node
+}
+
+func applyDemandTestGrant(t *testing.T, node *Node, rate int64) {
+	t.Helper()
+	challenge, err := node.leases.Issue(sharedClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.leases.Apply(bandwidthlease.Grant{Challenge: challenge, BitsPerSecond: rate}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pendingDemandTestPermit(t *testing.T, ctx context.Context, node *Node, size int) (<-chan error, *clientDemand) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- node.Acquire(ctx, sharedClient, size) }()
+	ticks := time.NewTicker(time.Millisecond)
+	defer ticks.Stop()
+	for {
+		node.mu.Lock()
+		state := node.demand[sharedClient]
+		waiting := state != nil && state.pending == 1 && state.pendingBytes == int64(size)
+		node.mu.Unlock()
+		if waiting {
+			return done, state
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("request finished without pending demand: %v", err)
+		case <-ctx.Done():
+			t.Fatal("request did not register its pending demand")
+		case <-ticks.C:
+		}
+	}
+}
+
+func snapshotDemandTestRate(t *testing.T, node *Node) int64 {
+	t.Helper()
+	var rate int64
+	err := node.withSnapshot(t.Context(), "test", func(snapshot bandwidthexchange.Snapshot) error {
+		for _, demand := range snapshot.Clients {
+			if demand.ClientID == sharedClient {
+				rate = demand.RequestedBitsPerSecond
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rate
+}
+
+func TestPendingLowRatePermitSurvivesIdleAndWallClockRollback(t *testing.T) {
+	const rate = 12_000
+	node := startDemandTestNode(t, NodeConfig{ClientRates: map[string]int64{sharedClient: rate}})
+	applyDemandTestGrant(t, node, rate)
+	if err := node.Acquire(t.Context(), sharedClient, 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done, state := pendingDemandTestPermit(t, ctx, node, 32*1024)
+	for _, elapsed := range []time.Duration{16 * time.Second, 4 * time.Second, -30 * time.Second} {
+		advanceDemandClock(node, elapsed)
+		if got := snapshotDemandTestRate(t, node); got != rate {
+			t.Fatalf("pending low-rate demand = %d, want %d", got, rate)
+		}
+		applyDemandTestGrant(t, node, rate)
+	}
+	node.mu.Lock()
+	retained := node.demand[sharedClient] == state && state.pending == 1 && state.pendingBytes == 32*1024
+	historyCleared := state.lastAdmitted.IsZero() && state.admittedBytes == 0 && state.previousBytes == 0
+	node.mu.Unlock()
+	if !retained || !historyCleared {
+		t.Fatalf("clock rollback: retained pending demand = %v, cleared histories = %v", retained, historyCleared)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel pending permit = %v", err)
+	}
+	if got := snapshotDemandTestRate(t, node); got != 0 || state.pending != 0 || state.pendingBytes != 0 {
+		t.Fatalf("canceled permit retained demand %d with %d pending bytes", got, state.pendingBytes)
+	}
+}
+
+func TestPendingPermitCompletesAcrossSameRateRenewals(t *testing.T) {
+	const rate = 12_000
+	node := startDemandTestNode(t, NodeConfig{
+		ClientRates: map[string]int64{sharedClient: rate}, DemandIdle: 50 * time.Millisecond,
+	})
+	applyDemandTestGrant(t, node, rate)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done, _ := pendingDemandTestPermit(t, ctx, node, 2*1024)
+	ticks := time.NewTicker(40 * time.Millisecond)
+	defer ticks.Stop()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("same-rate renewals interrupted pending permit: %v", err)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatal("same-rate renewals did not preserve accumulated credit")
+		case <-ticks.C:
+			advanceDemandClock(node, 40*time.Millisecond)
+			if got := snapshotDemandTestRate(t, node); got != rate {
+				t.Fatalf("pending request = %d, want %d", got, rate)
+			}
+			applyDemandTestGrant(t, node, rate)
+		}
+	}
+}
+
+func TestDemandIgnoresInvalidAndUnadmittedPermits(t *testing.T) {
+	node := startDemandTestNode(t, NodeConfig{
+		ClientRates: map[string]int64{sharedClient: 100 * mbps}, ActivationWait: 40 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := node.Acquire(ctx, sharedClient, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("already canceled permit = %v", err)
+	}
+	if err := node.Acquire(t.Context(), "unknown", 1); !errors.Is(err, bandwidthlease.ErrNoActiveLease) {
+		t.Fatalf("unknown permit = %v", err)
+	}
+	if err := node.Acquire(t.Context(), sharedClient, bandwidth.MaxChunkBytes+1); !errors.Is(err, bandwidth.ErrInvalidChunk) {
+		t.Fatalf("invalid permit = %v", err)
+	}
+	if err := node.Acquire(t.Context(), sharedClient, 1); !errors.Is(err, bandwidthlease.ErrNoActiveLease) {
+		t.Fatalf("permit without controller = %v", err)
+	}
+	applyDemandTestGrant(t, node, demandProbeRate)
+	if err := node.Acquire(t.Context(), sharedClient, 0); err != nil {
+		t.Fatalf("zero-byte permit = %v", err)
+	}
+	if got := snapshotDemandTestRate(t, node); got != 0 || len(node.demand) != 0 {
+		t.Fatalf("invalid, zero or unadmitted permits created demand %d", got)
+	}
+}
+
+func TestDemandPolicyReplacementCancelsOldPermit(t *testing.T) {
+	node := startDemandTestNode(t, NodeConfig{
+		automaticPolicy: &nodePolicyFile{directory: t.TempDir(), name: "policy.json"},
+	})
+	install := func(rate int64) {
+		rates := make(map[string]int64)
+		managed := make(map[string]struct{})
+		if rate > 0 {
+			rates[sharedClient] = rate
+			managed[sharedClient] = struct{}{}
+		}
+		node.installPolicyLocked(&nodePolicyState{rates: rates, managed: managed})
+	}
+	node.mu.Lock()
+	install(12_000)
+	node.mu.Unlock()
+	applyDemandTestGrant(t, node, 12_000)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	oldPermit, oldState := pendingDemandTestPermit(t, ctx, node, 32*1024)
+	node.mu.Lock()
+	install(0)
+	install(8_000)
+	node.mu.Unlock()
+	applyDemandTestGrant(t, node, 8_000)
+	if err := <-oldPermit; !errors.Is(err, bandwidthlease.ErrNoActiveLease) {
+		t.Fatalf("old permit survived policy recreation: %v", err)
+	}
+	if got := snapshotDemandTestRate(t, node); got != 0 || oldState.pending != 0 || oldState.pendingBytes != 0 {
+		t.Fatalf("old permit polluted the replacement with demand %d", got)
+	}
+	newPermit, _ := pendingDemandTestPermit(t, ctx, node, 32*1024)
+	if got := snapshotDemandTestRate(t, node); got != 8_000 {
+		t.Fatalf("replacement permit demand = %d", got)
+	}
+	node.mu.Lock()
+	install(4_000)
+	node.mu.Unlock()
+	if err := <-newPermit; !errors.Is(err, bandwidthlease.ErrNoActiveLease) {
+		t.Fatalf("old permit survived reduction for a still-managed account: %v", err)
+	}
+	applyDemandTestGrant(t, node, 4_000)
+	finalPermit, _ := pendingDemandTestPermit(t, ctx, node, 32*1024)
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finalPermit; !errors.Is(err, errNodeClosed) || len(node.demand) != 0 {
+		t.Fatalf("close returned %v, active demand states = %d", err, len(node.demand))
+	}
+}
+
+func TestSinglePendingSaturatedFlowReachesCapAndReturnsToProbe(t *testing.T) {
+	for _, capRate := range []int64{50_000, 100 * mbps} {
+		var demand clientDemand
+		now := time.Unix(10, 0)
+		demand.pending, demand.pendingBytes = 1, 1
+		probe := min(int64(demandProbeRate), capRate/32)
+		if got := demand.request(now, capRate, 0, defaultDemandIdle); got != probe {
+			t.Fatalf("initial sparse permit requested %d, want %d", got, probe)
+		}
+		demand.pendingBytes = 2 * 1024
+		grant := demand.request(now, capRate, 0, defaultDemandIdle)
+		if grant < 2*1024*8 || grant > capRate {
+			t.Fatalf("initial request for 2 KiB = %d, cap %d", grant, capRate)
+		}
+
+		for window := range 4 {
+			// One outstanding request at a time, including exactly one admit
+			// per window during the first, slower grant.
+			completed := grant / 8
+			if window > 0 {
+				// Token wake-ups and CPU cost can hold measured goodput below
+				// the entry threshold even though every request finds work.
+				completed = completed * 45 / 100
+			}
+			for remaining := int(completed); remaining > 0; {
+				size := min(remaining, bandwidth.MaxChunkBytes)
+				demand.pending, demand.pendingBytes = 1, int64(size)
+				demand.pending, demand.pendingBytes = 0, 0
+				demand.admit(now, size)
+				remaining -= size
+			}
+			demand.pending, demand.pendingBytes = 1, 2*1024
+			now = now.Add(time.Second)
+			grant = demand.request(now, capRate, grant, defaultDemandIdle)
+			if grant != capRate {
+				t.Fatalf("saturated flow requested %d, want %d", grant, capRate)
+			}
+		}
+		demand.pending, demand.pendingBytes = 0, 0
+		now = now.Add(2 * time.Second)
+		if got := demand.request(now, capRate, grant, defaultDemandIdle); got != probe {
+			t.Fatalf("after two empty windows, request = %d, want %d", got, probe)
+		}
+	}
+}

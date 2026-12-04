@@ -68,10 +68,21 @@ func TestPanelBandwidthPolicyControlsSharedLeaseAuthority(t *testing.T) {
 	caps := map[string]int64{sharedClient: dynamicTotal}
 	pollTestBandwidthPeer(t, ctx, poller, nodeA, nodes, caps)
 	pollTestBandwidthPeer(t, ctx, poller, nodeA, nodes, caps)
+	waitTestPermit(t, ctx, first)
+	nodes[0].admitGrantWindow(t, sharedClient)
+	pollTestBandwidthPeer(t, ctx, poller, nodeA, nodes, caps)
+	pollTestBandwidthPeer(t, ctx, poller, nodeA, nodes, caps)
 	if got := nodes[0].currentRate(sharedClient); got != dynamicTotal {
 		t.Fatalf("node A grant = %d, want %d with explicit zero node override", got, dynamicTotal)
 	}
 	second := nodes[1].startPermit(t, ctx, sharedClient)
+	for range 4 {
+		for _, peer := range nodes {
+			pollTestBandwidthPeer(t, ctx, poller, peer.id, nodes, caps)
+		}
+	}
+	waitTestPermit(t, ctx, second)
+	nodes[1].admitGrantWindow(t, sharedClient)
 	for range 4 {
 		for _, peer := range nodes {
 			pollTestBandwidthPeer(t, ctx, poller, peer.id, nodes, caps)
@@ -82,8 +93,6 @@ func TestPanelBandwidthPolicyControlsSharedLeaseAuthority(t *testing.T) {
 			t.Fatalf("node %s grant = %d, want %d from shared cap", peer.id, got, dynamicTotal/2)
 		}
 	}
-	waitTestPermit(t, ctx, first)
-	waitTestPermit(t, ctx, second)
 }
 
 func TestPanelBandwidthPolicyBindings(t *testing.T) {

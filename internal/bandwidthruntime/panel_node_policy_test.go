@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
@@ -157,7 +156,9 @@ func TestAutomaticNodePolicyActivationAndRestart(t *testing.T) {
 	if err := leaseNode.leases.Apply(bandwidthlease.Grant{Challenge: challenge, BitsPerSecond: 1000}); err != nil {
 		t.Fatal(err)
 	}
-	leaseNode.demand["auto-user"] = time.Now().Add(time.Minute)
+	if err := leaseNode.Acquire(t.Context(), "auto-user", 1); err != nil {
+		t.Fatal(err)
+	}
 	send(`{"node_id":"node-a","generation":"generation-a","accounts":[]}`, "https", authorized, http.StatusOK)
 	if _, active := leaseNode.leases.Current("auto-user"); active {
 		t.Fatal("withdrawn policy account kept an active lease")
