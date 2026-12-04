@@ -1,8 +1,12 @@
-import { Alert, Button, Form, InputNumber, Space, Spin, Typography } from 'antd';
+import { Alert, Button, Form, InputNumber, Radio, Space, Spin, Typography } from 'antd';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import type { ClientBandwidth, ClientBandwidthPolicy } from '@/api/queries/clientBandwidth';
+import {
+  bandwidthTotalMode,
+  type ClientBandwidth,
+  type ClientBandwidthPolicy,
+} from '@/api/queries/clientBandwidth';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import type { InboundOption } from '@/schemas/client';
 
@@ -38,12 +42,13 @@ interface RateFieldProps {
   id: string;
   label: string;
   hint?: string;
+  placeholder?: string;
   value: number | undefined;
   disabled: boolean;
   onChange: (value: number | undefined) => void;
 }
 
-function RateField({ id, label, hint, value, disabled, onChange }: RateFieldProps) {
+function RateField({ id, label, hint, placeholder, value, disabled, onChange }: RateFieldProps) {
   const { t } = useTranslation();
   return (
     <Form.Item htmlFor={id} label={label} extra={hint}>
@@ -54,7 +59,7 @@ function RateField({ id, label, hint, value, disabled, onChange }: RateFieldProp
         max={formatMbps(Number.MAX_SAFE_INTEGER)}
         precision={6}
         value={value === undefined ? null : formatMbps(value)}
-        placeholder={t('pages.clients.bandwidth.inherit')}
+        placeholder={placeholder ?? t('pages.clients.bandwidth.inherit')}
         suffix="Mbps"
         disabled={disabled}
         style={{ width: '100%' }}
@@ -108,7 +113,7 @@ export default function ClientBandwidthFields({
     );
   }
 
-  const nodeFields = [...nodeKeys].map((key) => {
+  const nodeField = (key: string) => {
     const via = /^via:(\d+):(\d+)$/.exec(key);
     const node = nodes.find((node) =>
       via ? String(node.id) === via[1] : `guid:${node.guid}` === key || `node:${node.id}` === key,
@@ -119,26 +124,77 @@ export default function ClientBandwidthFields({
       ? t('pages.clients.bandwidth.nodeVia', { id: via[2], name: nodeLabel || via[1] })
       : nodeLabel || key;
     return { key, label, address: node?.address };
-  });
+  };
+  const nodeFields = [...nodeKeys].map(nodeField);
+  const mode = bandwidthTotalMode(policy);
+  const legacyNodes = mode === 'unlimited' ? policy.legacyCapNodes?.map(nodeField) : undefined;
+  const pending = policy.pending;
+  const inheritedRate = policy.inheritedTotalBitsPerSecond;
+  const inheritedLabel =
+    inheritedRate && Number.isSafeInteger(inheritedRate)
+      ? t('pages.clients.bandwidth.inheritRate', { rate: formatMbps(inheritedRate) })
+      : t('pages.clients.bandwidth.inheritTotal');
 
   return (
     <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
-      {!policy.available && (
+      {!policy.available && !pending && !legacyNodes?.length && (
         <Alert showIcon type="warning" title={t('pages.clients.bandwidth.unavailable')} />
       )}
-      <RateField
-        id={`${id}-total`}
-        label={t('pages.clients.bandwidth.total')}
-        hint={t('pages.clients.bandwidth.totalHint')}
-        value={policy.totalBitsPerSecond}
-        disabled={disabled}
-        onChange={(value) =>
-          onChange({
-            totalBitsPerSecond: value ?? 0,
-            nodeBitsPerSecond: policy.nodeBitsPerSecond,
-          })
-        }
-      />
+      {pending && (
+        <Alert
+          showIcon
+          type="info"
+          title={t('pages.clients.bandwidth.pending')}
+          action={<Button onClick={onRetry}>{t('refresh')}</Button>}
+        />
+      )}
+      {!!legacyNodes?.length && (
+        <Alert
+          showIcon
+          type="warning"
+          title={t('pages.clients.bandwidth.legacyCaps', {
+            nodes: legacyNodes.map(({ label }) => label).join(', '),
+          })}
+        />
+      )}
+      <Form.Item
+        label={t('pages.clients.bandwidth.totalMode')}
+        extra={t('pages.clients.bandwidth.totalHint')}
+      >
+        <Radio.Group
+          aria-label={t('pages.clients.bandwidth.totalMode')}
+          disabled={disabled}
+          value={mode}
+          options={[
+            { value: 'inherit', label: inheritedLabel },
+            { value: 'unlimited', label: t('pages.clients.bandwidth.unlimited') },
+            { value: 'limited', label: t('pages.clients.bandwidth.limited') },
+          ]}
+          onChange={({ target: { value } }) =>
+            onChange({
+              totalMode: value,
+              totalBitsPerSecond: value === 'limited' ? policy.totalBitsPerSecond : 0,
+              nodeBitsPerSecond: policy.nodeBitsPerSecond,
+            })
+          }
+        />
+      </Form.Item>
+      {mode === 'limited' && (
+        <RateField
+          id={`${id}-total`}
+          label={t('pages.clients.bandwidth.total')}
+          placeholder=""
+          value={policy.totalBitsPerSecond || undefined}
+          disabled={disabled}
+          onChange={(value) =>
+            onChange({
+              totalMode: 'limited',
+              totalBitsPerSecond: value ?? 0,
+              nodeBitsPerSecond: policy.nodeBitsPerSecond,
+            })
+          }
+        />
+      )}
       <section>
         <Typography.Title level={5}>{t('pages.clients.bandwidth.nodes')}</Typography.Title>
         {nodeKeys.size === 0 ? (
@@ -164,7 +220,11 @@ export default function ClientBandwidthFields({
                   const nodeBitsPerSecond = { ...policy.nodeBitsPerSecond };
                   if (value === undefined) delete nodeBitsPerSecond[key];
                   else nodeBitsPerSecond[key] = value;
-                  onChange({ totalBitsPerSecond: policy.totalBitsPerSecond, nodeBitsPerSecond });
+                  onChange({
+                    totalMode: mode,
+                    totalBitsPerSecond: policy.totalBitsPerSecond,
+                    nodeBitsPerSecond,
+                  });
                 }}
               />
             ))}

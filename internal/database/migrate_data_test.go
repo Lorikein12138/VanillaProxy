@@ -81,11 +81,18 @@ func TestMigrateData_PreservesFalseDefaultedColumnsAndClientIDSequence(t *testin
 		}
 	}
 
-	if err := src.Create([]*model.ClientRecord{
+	clients := []*model.ClientRecord{
 		{Email: "on@example.com"},
 		{Email: "off@example.com"},
-	}).Error; err != nil {
+	}
+	if err := src.Create(clients).Error; err != nil {
 		t.Fatalf("seed clients: %v", err)
+	}
+	if err := src.Create([]model.ClientBandwidth{
+		{ClientID: clients[0].Id, ExplicitTotal: true, NodeBitsPerSecond: map[string]int64{}},
+		{ClientID: clients[1].Id, NodeBitsPerSecond: map[string]int64{}},
+	}).Error; err != nil {
+		t.Fatalf("seed bandwidth modes: %v", err)
 	}
 	const deletedID = 1000
 	deleted := &model.ClientRecord{Id: deletedID, Email: "deleted@example.com"}
@@ -121,6 +128,18 @@ func TestMigrateData_PreservesFalseDefaultedColumnsAndClientIDSequence(t *testin
 	if err := MigrateData(srcPath, dsn); err != nil {
 		t.Fatalf("MigrateData: %v", err)
 	}
+	checkBandwidthModes := func(db *gorm.DB) {
+		t.Helper()
+		var rows []model.ClientBandwidth
+		if err := db.Order("client_id").Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 2 || rows[0].ClientID != clients[0].Id || !rows[0].ExplicitTotal ||
+			rows[1].ClientID != clients[1].Id || rows[1].ExplicitTotal {
+			t.Fatalf("copied bandwidth modes = %+v", rows)
+		}
+	}
+	checkBandwidthModes(dst)
 
 	var off model.ClientRecord
 	if err := dst.Where("email = ?", "off@example.com").First(&off).Error; err != nil {
@@ -178,6 +197,7 @@ func TestMigrateData_PreservesFalseDefaultedColumnsAndClientIDSequence(t *testin
 		t.Fatalf("open exported SQLite: %v", err)
 	}
 	defer closeGorm(exported)
+	checkBandwidthModes(exported)
 	checkNextID(exported, deletedID+4)
 }
 

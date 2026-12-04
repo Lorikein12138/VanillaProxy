@@ -1014,6 +1014,7 @@ func TestCreateClientBandwidthPolicy(t *testing.T) {
 	}{
 		{name: "legacy"},
 		{name: "valid", policy: &bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 8_000_000, NodeBitsPerSecond: map[string]int64{"local": 3_000_000}}},
+		{name: "explicit unlimited", policy: &bandwidthruntime.ClientBandwidthPolicy{TotalMode: bandwidthruntime.BandwidthTotalUnlimited, NodeBitsPerSecond: map[string]int64{"local": 3_000_000}}},
 		{name: "unselected node", policy: &bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 8_000_000, NodeBitsPerSecond: map[string]int64{"node:99": 3_000_000}}, wantError: "not selected"},
 		{name: "invalid limit", policy: &bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 2_000_000, NodeBitsPerSecond: map[string]int64{"local": 3_000_000}}, wantError: "invalid client bandwidth"},
 		{name: "failed policy write rolls back creation", policy: &bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 8_000_000, NodeBitsPerSecond: map[string]int64{}}, rejectInsert: true, wantError: "policy write refused"},
@@ -1060,7 +1061,8 @@ func TestCreateClientBandwidthPolicy(t *testing.T) {
 				return
 			}
 			policy, err := readClientBandwidth(db, row.Id)
-			if count != 1 || err != nil || policy.TotalBitsPerSecond != test.policy.TotalBitsPerSecond || !maps.Equal(policy.NodeBitsPerSecond, test.policy.NodeBitsPerSecond) {
+			if count != 1 || err != nil || policy.TotalBitsPerSecond != test.policy.TotalBitsPerSecond || policy.Mode() != test.policy.Mode() ||
+				!maps.Equal(policy.NodeBitsPerSecond, test.policy.NodeBitsPerSecond) {
 				t.Fatalf("initial policy = %+v, err=%v, rows=%d", policy, err, count)
 			}
 		})
