@@ -473,7 +473,12 @@ jobs:
         run: |
           tests=(
             TestTwoNodesShareClientCapOverTLS
+            TestAutomaticCapacityKeepsConfirmedLeasesOverTLS
             TestCreateClientBandwidthPolicy
+            TestBandwidthCapacityRollsBackAdminWrites
+            TestBandwidthCapacityRollsBackWireguardBindingEnable
+            TestBandwidthCapacityRejectsCrossPeerDetach
+            TestBandwidthCapacityRollsBackRemoteLinkRepairAndTraffic
             TestClientWritesRequireVisionOnlyForManagedEncryptedVLESS
             TestSetRemoteTraffic_JustPushedPreservesClientFlowAndCountsUsage
             TestManagedHysteriaMetersUDP

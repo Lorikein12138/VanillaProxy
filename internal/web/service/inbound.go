@@ -1514,7 +1514,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 
 	needRestart := false
 	var postCommitApply func()
-	err = runSerializedTx(func(tx *gorm.DB) error {
+	err = runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		conflict, cErr := checkPortConflictTx(tx, inbound, 0)
 		if cErr != nil {
 			return cErr
@@ -1727,7 +1727,7 @@ func (s *InboundService) delInbound(id int) (bool, func(), error) {
 		logger.Debug("DelInbound: inbound not found, id:", id)
 	}
 
-	if err := runSerializedTx(func(tx *gorm.DB) error {
+	if err := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		if err := deleteConfirmedProxyBindingForInbound(tx, id); err != nil {
 			return err
 		}
@@ -1954,16 +1954,22 @@ func (s *InboundService) SetInboundEnable(id int, enable bool) (bool, error) {
 		return nil
 	}
 	writeEnable := func(tx *gorm.DB) error {
+		guard, err := beginBandwidthCapacityWrite(tx, clientBandwidthAuthority.Load())
+		if err != nil {
+			return err
+		}
 		if err := tx.Model(model.Inbound{}).Where("id = ?", id).
 			Update("enable", enable).Error; err != nil {
 			return err
 		}
 		if inbound.NodeID != nil {
-			return (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID)
+			if err := (&NodeService{}).MarkNodeDirtyTx(tx, *inbound.NodeID); err != nil {
+				return err
+			}
 		}
-		return nil
+		return guard.validate(tx)
 	}
-	if activeBandwidthNode.Load() != nil {
+	if activeBandwidthNode.Load() != nil || clientBandwidthAuthority.Load().HasAutomaticBandwidthPolicy() {
 		var changed bool
 		if err := runSerializedTx(func(tx *gorm.DB) error {
 			if err := tx.First(inbound, id).Error; err != nil {
@@ -2181,7 +2187,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	needRestart := false
 	var postCommitApply func()
 
-	txErr := runSerializedTx(func(tx *gorm.DB) error {
+	txErr := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		// Re-read inside the writer: a traffic tick since the read above moved the
 		// counters and may have renewed or disabled clients.
 		stored := &model.Inbound{}

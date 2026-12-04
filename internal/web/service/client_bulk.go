@@ -1667,7 +1667,7 @@ func (s *ClientService) BulkSetEnable(inboundSvc *InboundService, emails []strin
 	var trafficErr error
 	if len(successEmails) > 0 {
 		now := time.Now().UnixMilli()
-		trafficErr = runSerializedTx(func(tx *gorm.DB) error {
+		trafficErr = runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 			for _, batch := range chunkStrings(successEmails, sqlInChunk) {
 				if e := tx.Model(xray.ClientTraffic{}).Where("email IN ?", batch).Update("enable", enable).Error; e != nil {
 					return e
@@ -1682,15 +1682,14 @@ func (s *ClientService) BulkSetEnable(inboundSvc *InboundService, emails []strin
 	}
 	// Sidecars serve by the traffic rows, so push them only after the rows flip;
 	// a push before it left a bulk-enabled client off until the reconcile job.
+	if trafficErr != nil {
+		return result, needRestart, trafficErr
+	}
 	for i, ibRes := range enableResults {
 		if enablePanics[i] == nil && ibRes.sidecar != "" {
 			applyBulkSidecar(inboundSvc, enableIds[i], ibRes.sidecar)
 		}
 	}
-	if trafficErr != nil {
-		return result, needRestart, trafficErr
-	}
-
 	result.Changed = len(successEmails)
 	for email, reason := range skippedReasons {
 		result.Skipped = append(result.Skipped, BulkSetEnableReport{Email: email, Reason: reason})
@@ -1818,7 +1817,7 @@ func (s *ClientService) bulkSetEnableInboundClients(inboundSvc *InboundService, 
 		push = false
 	}
 
-	txErr := runSerializedTx(func(tx *gorm.DB) error {
+	txErr := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		if e := commitInboundClientSettings(tx, oldInbound, prevSettings); e != nil {
 			return e
 		}

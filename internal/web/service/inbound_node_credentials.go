@@ -24,7 +24,7 @@ type storedRemoteProxyBinding struct {
 	ClientID int `json:"clientId"`
 }
 
-func reconcileRemoteBandwidthProxyBindings(tx *gorm.DB, nodeID int, snapshot *runtime.TrafficSnapshot, matched map[int]*model.Inbound, frozen bool, selfKey string) error {
+func reconcileRemoteBandwidthProxyBindings(tx *gorm.DB, nodeID int, snapshot *runtime.TrafficSnapshot, matched map[int]*model.Inbound, frozen bool, selfKey string, beforeWrite func() error) error {
 	var records []model.RemoteBandwidthProxyBinding
 	var removed []int
 	var inventoryOrigin string
@@ -98,6 +98,22 @@ func reconcileRemoteBandwidthProxyBindings(tx *gorm.DB, nodeID int, snapshot *ru
 						removed = append(removed, remoteID)
 					}
 				}
+			}
+		}
+	}
+	if beforeWrite != nil {
+		var active []int
+		if len(records) == 0 {
+			// Removing archived rows alone cannot change the projected policy.
+			// Check whether this tick can freeze a previously active binding.
+			if err := tx.Model(&model.RemoteBandwidthProxyBinding{}).Where("node_id = ? AND policy_active", nodeID).
+				Limit(1).Pluck("node_id", &active).Error; err != nil {
+				return err
+			}
+		}
+		if len(records) > 0 || len(active) > 0 {
+			if err := beforeWrite(); err != nil {
+				return err
 			}
 		}
 	}

@@ -800,6 +800,16 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			tx.Rollback()
 		}
 	}()
+	var capacityGuard bandwidthCapacityWrite
+	capacityPanel := clientBandwidthAuthority.Load()
+	captureCapacity := func() error {
+		if capacityGuard.panel == nil && capacityPanel.HasAutomaticBandwidthPolicy() {
+			var err error
+			capacityGuard, err = beginBandwidthCapacityWrite(tx, capacityPanel)
+			return err
+		}
+		return nil
+	}
 
 	claims := &nodeClientClaims{}
 	rawSettings := make(map[*model.Inbound]string, len(snap.Inbounds))
@@ -974,6 +984,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 					DisableFlow:           snapIb.DisableFlow,
 					PreserveClientTraffic: snapIb.PreserveClientTraffic,
 				}
+				if err := captureCapacity(); err != nil {
+					return false, err
+				}
 				if err := tx.Create(&newIb).Error; err != nil {
 					logger.Warningf("setRemoteTraffic: create central inbound for tag %q failed: %v", snapIb.Tag, err)
 					continue
@@ -1025,6 +1038,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			// keep it current even while the node has pending offline edits. Writes
 			// once to backfill an existing row, then stays equal (#4983).
 			if og := originGuidFor(snapIb); c.OriginNodeGuid != og {
+				if err := captureCapacity(); err != nil {
+					return false, err
+				}
 				updates["origin_node_guid"] = og
 			}
 
@@ -1156,6 +1172,9 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 						return false, err
 					}
 				}
+			}
+			if err := captureCapacity(); err != nil {
+				return false, err
 			}
 			if err := s.deleteInboundRow(tx, c.Id); err != nil {
 				return false, err
@@ -1538,6 +1557,11 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 				}
 				updates["settings"] = adoptedSettings
 			}
+			// SyncInbound can repair normalized links or account state even
+			// when the inbound settings bytes and traffic flags did not change.
+			if err := captureCapacity(); err != nil {
+				return false, err
+			}
 			rejected, err := withClientSyncSavepoint(tx, func() error {
 				if len(updates) > 0 {
 					if err := tx.Model(model.Inbound{}).Where("id = ?", c.Id).Updates(updates).Error; err != nil {
@@ -1626,7 +1650,14 @@ func (s *InboundService) setRemoteTrafficLocked(nodeID int, snap *runtime.Traffi
 			}
 		}
 	}
-	if err := reconcileRemoteBandwidthProxyBindings(tx, nodeID, snap, matchedProxyInbounds, snapshotFrozen, selfKey); err != nil {
+	var beforeProxyWrite func() error
+	if capacityGuard.panel == nil && capacityPanel.HasAutomaticBandwidthPolicy() {
+		beforeProxyWrite = captureCapacity
+	}
+	if err := reconcileRemoteBandwidthProxyBindings(tx, nodeID, snap, matchedProxyInbounds, snapshotFrozen, selfKey, beforeProxyWrite); err != nil {
+		return false, err
+	}
+	if err := capacityGuard.validate(tx); err != nil {
 		return false, err
 	}
 	if err := tx.Commit().Error; err != nil {

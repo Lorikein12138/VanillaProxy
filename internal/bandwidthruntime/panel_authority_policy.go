@@ -3,7 +3,6 @@ package bandwidthruntime
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
+	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 )
 
 // BandwidthAttachment is the set of credential bindings on one physical node.
@@ -100,6 +100,7 @@ type acknowledgedBandwidthPolicy struct {
 	uncertain       map[int]struct{}
 	uncertainEmails map[string]struct{}
 	current         bool
+	degraded        bool
 }
 
 type automaticAuthority struct {
@@ -114,6 +115,7 @@ type automaticAuthority struct {
 	mu          sync.RWMutex
 	desired     map[int]automaticEnrollment
 	ack         map[string]acknowledgedBandwidthPolicy
+	capacity    map[string]bandwidthexchange.PolicyCapacityError
 }
 
 func startAutomaticAuthority(cfg *PanelConfig, reader PolicyReader, client *http.Client) (*automaticAuthority, error) {
@@ -264,19 +266,7 @@ func (a *automaticAuthority) readDesired(ctx context.Context) (map[int]automatic
 	rows, err := a.reader.ReadBandwidthInventory(ctx)
 	var desired map[int]automaticEnrollment
 	if err == nil {
-		desired = make(map[int]automaticEnrollment, len(rows))
-		for _, row := range rows {
-			if desired[row.ID].peers != nil {
-				err = errors.New("duplicate committed bandwidth account")
-				break
-			}
-			var plan automaticEnrollment
-			plan, err = a.enrollment(row)
-			if err != nil {
-				break
-			}
-			desired[row.ID] = plan
-		}
+		desired, err = a.enroll(rows)
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -290,6 +280,21 @@ func (a *automaticAuthority) readDesired(ctx context.Context) (map[int]automatic
 	return desired, err
 }
 
+func (a *automaticAuthority) enroll(rows []BandwidthAccount) (map[int]automaticEnrollment, error) {
+	desired := make(map[int]automaticEnrollment, len(rows))
+	for _, row := range rows {
+		if _, exists := desired[row.ID]; exists {
+			return nil, errors.New("duplicate committed bandwidth account")
+		}
+		plan, err := a.enrollment(row)
+		if err != nil {
+			return nil, err
+		}
+		desired[row.ID] = plan
+	}
+	return desired, nil
+}
+
 func (a *automaticAuthority) prepare(ctx context.Context, target bandwidthexchange.Target) (map[string]struct{}, bool, error) {
 	desired, err := a.readDesired(ctx)
 	if err == nil {
@@ -298,49 +303,136 @@ func (a *automaticAuthority) prepare(ctx context.Context, target bandwidthexchan
 	return a.unconfirmed(target.NodeID, errors.New("cannot read committed bandwidth inventory"))
 }
 
-func (a *automaticAuthority) publish(ctx context.Context, target bandwidthexchange.Target, desired map[int]automaticEnrollment) (map[string]struct{}, bool, error) {
+func policyPeerAccounts(nodeID string, desired map[int]automaticEnrollment) map[int]enrolledAccount {
 	accounts := make(map[int]enrolledAccount)
-	emailIDs := make(map[string]int)
-	clientIDs := make(map[string]struct{}, len(target.ClientIDs))
-	maps.Copy(clientIDs, target.ClientIDs)
-	snapshot := bandwidthexchange.PolicySnapshot{
-		NodeID: target.NodeID, Generation: target.Generation, Accounts: make([]bandwidthexchange.PolicyAccount, 0),
-	}
 	for id, plan := range desired {
-		if account, attached := plan.peers[target.NodeID]; attached {
+		if account, attached := plan.peers[nodeID]; attached {
 			accounts[id] = account
-			emailIDs[account.account.Email] = id
-			snapshot.Accounts = append(snapshot.Accounts, account.account)
-			if account.account.ClientID != "" {
-				clientIDs[account.account.ClientID] = struct{}{}
-			}
 		}
 	}
-	slices.SortFunc(snapshot.Accounts, func(x, y bandwidthexchange.PolicyAccount) int {
+	return accounts
+}
+
+type policyCandidate struct {
+	snapshot  bandwidthexchange.PolicySnapshot
+	data      []byte
+	usage     bandwidthexchange.PolicyCapacityUsage
+	emailIDs  map[string]int
+	clientIDs map[string]struct{}
+}
+
+func makePolicyCandidate(target bandwidthexchange.Target, accounts map[int]enrolledAccount) (policyCandidate, error) {
+	candidate := policyCandidate{
+		snapshot: bandwidthexchange.PolicySnapshot{
+			NodeID: target.NodeID, Generation: target.Generation,
+			Accounts: make([]bandwidthexchange.PolicyAccount, 0, len(accounts)),
+		},
+		emailIDs:  make(map[string]int, len(accounts)),
+		clientIDs: make(map[string]struct{}, len(target.ClientIDs)),
+	}
+	maps.Copy(candidate.clientIDs, target.ClientIDs)
+	for id, account := range accounts {
+		candidate.emailIDs[account.account.Email] = id
+		candidate.snapshot.Accounts = append(candidate.snapshot.Accounts, account.account)
+		if account.account.ClientID != "" {
+			candidate.clientIDs[account.account.ClientID] = struct{}{}
+		}
+	}
+	slices.SortFunc(candidate.snapshot.Accounts, func(x, y bandwidthexchange.PolicyAccount) int {
 		return strings.Compare(x.Email, y.Email)
 	})
-	if len(clientIDs) > bandwidthexchange.MaxClients {
-		return a.unconfirmed(target.NodeID, errors.New("automatic and static bandwidth account IDs exceed the exchange capacity"))
+	var err error
+	candidate.data, candidate.usage, err = candidate.snapshot.EncodeForPublish(target.ClientIDs)
+	return candidate, err
+}
+
+func (a *automaticAuthority) stablePolicyAccounts(nodeID string, desired map[int]enrolledAccount) (map[int]enrolledAccount, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	previous := a.ack[nodeID]
+	if previous.clientIDs == nil {
+		return nil, false
 	}
-	if err := snapshot.Validate(); err != nil {
+	stable := make(map[int]enrolledAccount, len(previous.accounts))
+	for id, old := range previous.accounts {
+		wanted, exists := desired[id]
+		_, uncertain := previous.uncertain[id]
+		_, uncertainEmail := previous.uncertainEmails[old.account.Email]
+		if exists && !uncertain && !uncertainEmail && old.equal(wanted) {
+			stable[id] = wanted
+		}
+	}
+	return stable, true
+}
+
+func (a *automaticAuthority) publish(ctx context.Context, target bandwidthexchange.Target, desired map[int]automaticEnrollment) (map[string]struct{}, bool, error) {
+	accounts := policyPeerAccounts(target.NodeID, desired)
+	candidate, err := makePolicyCandidate(target, accounts)
+	if err != nil {
 		return a.unconfirmed(target.NodeID, err)
 	}
+	degraded := false
+	if err := candidate.usage.Check(target.NodeID); err != nil {
+		var capacity *bandwidthexchange.PolicyCapacityError
+		if !errors.As(err, &capacity) {
+			return a.unconfirmed(target.NodeID, err)
+		}
+		a.recordCapacity(target.NodeID, capacity)
+		var known bool
+		accounts, known = a.stablePolicyAccounts(target.NodeID, accounts)
+		if !known {
+			return a.unconfirmed(target.NodeID, err)
+		}
+		candidate, err = makePolicyCandidate(target, accounts)
+		if err == nil {
+			err = candidate.usage.Check(target.NodeID)
+		}
+		if err != nil {
+			return a.unconfirmed(target.NodeID, err)
+		}
+		degraded = true
+	}
 	a.beginPublish(target.NodeID, accounts)
-	ack, err := a.post(ctx, target, snapshot)
+	ack, err := a.post(ctx, target, candidate)
 	if err != nil {
 		return a.unconfirmed(target.NodeID, err)
 	}
 	ready := make(map[string]struct{}, len(ack.ReadyEmails))
 	for _, email := range ack.ReadyEmails {
-		if _, enrolled := emailIDs[email]; !enrolled {
+		if _, enrolled := candidate.emailIDs[email]; !enrolled {
 			return a.unconfirmed(target.NodeID, errors.New("automatic bandwidth policy acknowledgement names an unknown account"))
 		}
 		ready[email] = struct{}{}
 	}
 	a.mu.Lock()
-	a.ack[target.NodeID] = acknowledgedBandwidthPolicy{accounts: accounts, emailIDs: emailIDs, readyEmails: ready, clientIDs: clientIDs, current: true}
+	a.ack[target.NodeID] = acknowledgedBandwidthPolicy{
+		accounts: accounts, emailIDs: candidate.emailIDs, readyEmails: ready,
+		clientIDs: candidate.clientIDs, current: true, degraded: degraded,
+	}
 	a.mu.Unlock()
-	return clientIDs, true, nil
+	if !degraded {
+		a.recordCapacity(target.NodeID, nil)
+	}
+	return candidate.clientIDs, true, nil
+}
+
+func (a *automaticAuthority) recordCapacity(nodeID string, capacity *bandwidthexchange.PolicyCapacityError) {
+	a.mu.Lock()
+	previous, exists := a.capacity[nodeID]
+	if capacity == nil {
+		delete(a.capacity, nodeID)
+	} else {
+		if a.capacity == nil {
+			a.capacity = make(map[string]bandwidthexchange.PolicyCapacityError)
+		}
+		a.capacity[nodeID] = *capacity
+	}
+	a.mu.Unlock()
+	if capacity != nil && (!exists || previous.Dimension != capacity.Dimension) {
+		logger.Warning(capacity.Error())
+	} else if capacity == nil && exists {
+		logger.Infof("Bandwidth policy on node %q is within capacity again", nodeID)
+	}
 }
 
 func (a *automaticAuthority) beginPublish(nodeID string, accounts map[int]enrolledAccount) {
@@ -375,14 +467,10 @@ func (a *automaticAuthority) unconfirmed(nodeID string, err error) (map[string]s
 	return previous.clientIDs, false, err
 }
 
-func (a *automaticAuthority) post(ctx context.Context, target bandwidthexchange.Target, snapshot bandwidthexchange.PolicySnapshot) (bandwidthexchange.PolicyAck, error) {
-	data, err := json.Marshal(snapshot)
-	if err != nil || len(data) > bandwidthexchange.MaxPolicyBody {
-		return bandwidthexchange.PolicyAck{}, errors.New("cannot encode automatic bandwidth policy within the request size limit")
-	}
+func (a *automaticAuthority) post(ctx context.Context, target bandwidthexchange.Target, candidate policyCandidate) (bandwidthexchange.PolicyAck, error) {
 	ctx, cancel := context.WithTimeout(ctx, bandwidthexchange.PolicyTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoints[target.NodeID], bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoints[target.NodeID], bytes.NewReader(candidate.data))
 	if err != nil {
 		return bandwidthexchange.PolicyAck{}, errors.New("cannot build automatic bandwidth policy request")
 	}
@@ -400,7 +488,7 @@ func (a *automaticAuthority) post(ctx context.Context, target bandwidthexchange.
 		return bandwidthexchange.PolicyAck{}, fmt.Errorf("automatic bandwidth policy returned HTTP %d", response.StatusCode)
 	}
 	ack, err := bandwidthexchange.ReadPolicyAck(response.Body)
-	if err != nil || ack.Digest != snapshot.Digest() {
+	if err != nil || ack.Digest != candidate.snapshot.Digest() {
 		return bandwidthexchange.PolicyAck{}, errors.New("automatic bandwidth policy acknowledgement does not match the sent snapshot")
 	}
 	return ack, nil
@@ -427,7 +515,7 @@ func (a *automaticAuthority) confirmed(id int, plan automaticEnrollment, require
 		if attached != enrolled || !applied.equal(wanted) {
 			return false
 		}
-		if attached && requireLiveReady {
+		if attached && (requireLiveReady || ack.degraded) {
 			if _, ready := ack.readyEmails[plan.email]; !ready || !ack.current {
 				return false
 			}
