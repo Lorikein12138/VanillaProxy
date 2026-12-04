@@ -9,9 +9,12 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 )
 
-// A complete datagram fits in a 64 KiB grant. Large stream buffers must be
-// delivered incrementally so each admission corresponds to a bounded write.
-const maxChunkBytes = 64 * 1024
+const (
+	// A complete datagram fits in one grant.
+	maxChunkBytes = 64 * 1024
+	// Keep TCP charges below bucket capacity so a late wake can retain credit.
+	maxTCPChunkBytes = 48 * 1024
+)
 
 type gateWriter struct {
 	ctx    context.Context
@@ -153,14 +156,14 @@ func nextChunk(mb buf.MultiBuffer, packet bool) (chunk, rest buf.MultiBuffer, si
 			}
 			return mb[:1:1], mb[1:], n, nil
 		}
-		if isPacket || size+n > maxChunkBytes {
+		if isPacket || size+n > maxTCPChunkBytes {
 			if i != 0 {
 				return mb[:i:i], mb[i:], size, nil
 			}
-			first := buf.NewWithSize(maxChunkBytes)
-			_, _ = first.Write(current.BytesTo(maxChunkBytes))
-			current.Advance(maxChunkBytes)
-			return buf.MultiBuffer{first}, mb, maxChunkBytes, nil
+			first := buf.NewWithSize(maxTCPChunkBytes)
+			_, _ = first.Write(current.BytesTo(maxTCPChunkBytes))
+			current.Advance(maxTCPChunkBytes)
+			return buf.MultiBuffer{first}, mb, maxTCPChunkBytes, nil
 		}
 		size += n
 	}
