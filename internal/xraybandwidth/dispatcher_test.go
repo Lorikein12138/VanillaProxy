@@ -243,15 +243,18 @@ func TestReaderReturnsFinalDataAndError(t *testing.T) {
 		return buf.MultiBuffer{testBuffer(maxChunkBytes + 5)}, io.EOF
 	}), func(context.Context, string, int) error { return nil }, "account", false)
 	defer reader.release()
-	for _, expected := range []struct {
-		size int
-		err  error
-	}{{maxChunkBytes, nil}, {5, io.EOF}} {
-		mb, err := reader.ReadMultiBuffer()
-		size := int(mb.Len())
-		buf.ReleaseMulti(mb)
-		if size != expected.size || !errors.Is(err, expected.err) {
-			t.Fatalf("got size %d and error %v, want %d and %v", size, err, expected.size, expected.err)
-		}
+
+	mb, err := reader.ReadMultiBuffer()
+	size := int(mb.Len())
+	buf.ReleaseMulti(mb)
+	if size != maxChunkBytes || err != nil {
+		t.Fatalf("first read = %d bytes, %v; want %d bytes, nil", size, err, maxChunkBytes)
+	}
+
+	mb, err = reader.ReadMultiBuffer()
+	size = int(mb.Len())
+	buf.ReleaseMulti(mb)
+	if size != 5 || err != io.EOF { //nolint:errorlint // The reader must return the original EOF sentinel with the final bytes.
+		t.Fatalf("final read = %d bytes, %v; want 5 bytes, io.EOF", size, err)
 	}
 }
