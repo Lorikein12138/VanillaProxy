@@ -35,9 +35,12 @@ type demandReduction struct {
 // A clientDemand is owned by the node lock. Policy withdrawal retires this
 // entire instance so waiters cannot affect a replacement with the same ID.
 type clientDemand struct {
-	pending      int
-	pendingBytes int64
-	waiters      map[context.Context]context.CancelFunc
+	// A fresh competing flow needs one fair trial even if a probe grant itself
+	// depresses throughput below the saturation threshold.
+	competitiveTrialUntil time.Time
+	pending               int
+	pendingBytes          int64
+	waiters               map[context.Context]context.CancelFunc
 
 	lastAdmitted time.Time
 	window       time.Time

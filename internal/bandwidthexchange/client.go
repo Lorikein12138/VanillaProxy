@@ -92,6 +92,7 @@ func ExchangeWithApplied(ctx context.Context, client *http.Client, target Target
 	if err != nil {
 		return nil, nil, err
 	}
+	req.Header.Set(activeCeilingHeader, "1")
 	req.Header.Set("Content-Type", "application/json")
 	if target.Authorization != "" {
 		req.Header.Set("Authorization", target.Authorization)
@@ -135,7 +136,7 @@ func ExchangeWithApplied(ctx context.Context, client *http.Client, target Target
 			return nil, nil, errors.New("bandwidth exchange response contains multiple node incarnations")
 		}
 		incarnationID = entry.IncarnationID
-		demands = append(demands, Demand{entry.challenge(target.NodeID), *entry.BitsPerSecond})
+		demands = append(demands, Demand{Challenge: entry.challenge(target.NodeID), RequestedBitsPerSecond: *entry.BitsPerSecond, ActiveCeiling: entry.ActiveCeiling})
 	}
 	applied := make([]bandwidthlease.Grant, 0, len(outgoing.Applied))
 	for _, entry := range outgoing.Applied {

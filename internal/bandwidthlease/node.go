@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidth"
 )
 
@@ -48,8 +50,10 @@ type nodeClientLease struct {
 type rateEpoch struct {
 	rate      int64
 	scheduler bandwidth.Scheduler
-	lifetime  context.Context
-	cancel    context.CancelFunc
+	// One FIFO admission queue for every protocol and direction in this account epoch.
+	turn     *semaphore.Weighted
+	lifetime context.Context
+	cancel   context.CancelFunc
 }
 
 func NewNode(nodeID string) (*Node, error) {
@@ -138,7 +142,7 @@ func (n *Node) Apply(grant Grant) error {
 		client.clearEpoch()
 	} else if client.epoch == nil || client.epoch.rate != grant.BitsPerSecond {
 		// Waiters holding the previous epoch can only charge its bucket.
-		epoch := &rateEpoch{rate: grant.BitsPerSecond}
+		epoch := &rateEpoch{rate: grant.BitsPerSecond, turn: semaphore.NewWeighted(1)}
 		if err := epoch.scheduler.SetPolicy(challenge.ClientID, bandwidth.Policy{TotalBitsPerSecond: epoch.rate}); err != nil {
 			return err
 		}
@@ -199,6 +203,12 @@ func (n *Node) Revoke(clientID string) {
 // Wait charges this bounded payload to the client's shared node bucket.
 // Callers must check Wait for each chunk, including on existing connections.
 func (n *Node) Wait(ctx context.Context, clientID string, payloadBytes int) error {
+	var held *rateEpoch
+	defer func() {
+		if held != nil {
+			held.turn.Release(1)
+		}
+	}()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -206,6 +216,25 @@ func (n *Node) Wait(ctx context.Context, clientID string, payloadBytes int) erro
 		epoch, deadline, remaining := n.currentEpoch(clientID)
 		if epoch == nil {
 			return ErrNoActiveLease
+		}
+		if payloadBytes < 0 || payloadBytes > bandwidth.MaxChunkBytes {
+			return bandwidth.ErrInvalidChunk
+		}
+		if payloadBytes > 0 && held != epoch {
+			if held != nil {
+				held.turn.Release(1)
+				held = nil
+			}
+			if !epoch.turn.TryAcquire(1) {
+				if err := epoch.turn.Acquire(ctx, 1); err != nil {
+					return err
+				}
+				held = epoch
+				// A queued request may have crossed an expiry, renewal or rate change.
+				// Re-read the real lease before computing the timeout or charging credit.
+				continue
+			}
+			held = epoch
 		}
 		leaseContext, cancel := context.WithTimeout(ctx, remaining)
 		stop := context.AfterFunc(epoch.lifetime, cancel)

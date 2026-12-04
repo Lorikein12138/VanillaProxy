@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthtrace"
 )
 
 // LimitsResolver checks current eligibility and caps in root configuration.
@@ -132,6 +134,9 @@ func (p *Poller) Poll(ctx context.Context, nodeID string) error {
 	}
 	for _, grant := range applied {
 		p.authority.ConfirmApplied(grant)
+		if bandwidthtrace.Selected(grant.Challenge.ClientID) && bandwidthtrace.Enabled() {
+			log.Printf("bw_trace root_applied node=%q seq=%d bps=%d", nodeID, grant.Challenge.Sequence, grant.BitsPerSecond)
+		}
 	}
 	snapshots := p.recordDemands(nodeID, demands)
 
@@ -153,6 +158,9 @@ func (p *Poller) Poll(ctx context.Context, nodeID string) error {
 		if err != nil {
 			failures = append(failures, err)
 			continue
+		}
+		if bandwidthtrace.Selected(demand.Challenge.ClientID) && bandwidthtrace.Enabled() {
+			log.Printf("bw_trace root_offer node=%q seq=%d requested=%d active_ceiling=%d target=%d grant=%d", nodeID, demand.Challenge.Sequence, demand.RequestedBitsPerSecond, demand.ActiveCeiling, share, grant.BitsPerSecond)
 		}
 		next = append(next, grant)
 	}
@@ -209,6 +217,11 @@ func (p *Poller) softShare(ctx context.Context, nodeID string, demand bandwidthe
 				contenders = append(contenders, nodeDemand{nodeID: peerID, rate: cap})
 			}
 		}
+	}
+	// With no competition the observed transfer rate cannot distinguish a slow
+	// source from a flow throttled by its own previous grant.
+	if len(contenders) == 1 && demand.ActiveCeiling > 0 {
+		return cappedDemand(demand.ActiveCeiling, limits)
 	}
 	return fairShare(nodeID, limits.TotalBitsPerSecond, contenders)
 }

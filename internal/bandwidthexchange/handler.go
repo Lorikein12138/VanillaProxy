@@ -18,6 +18,8 @@ type Authorize func(*http.Request) (authorityID string, allowed bool)
 
 // ClientDemand identifies an active client by its canonical configured ID.
 type ClientDemand struct {
+	// FullShare signals cold backlog or observed saturation to capable roots.
+	FullShare              bool
 	ClientID               string
 	RequestedBitsPerSecond int64
 }
@@ -28,6 +30,8 @@ type ClientDemand struct {
 type Snapshot struct {
 	Generation string
 	Clients    []ClientDemand
+	// ActiveCeilings describes locally eligible rates for clients with recent work.
+	ActiveCeilings map[string]int64
 }
 
 // WithSnapshot calls use exactly once, synchronously, with current config for
@@ -125,6 +129,9 @@ func (h *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if r.Header.Get(activeCeilingHeader) != "1" {
+			snapshot.ActiveCeilings = nil
+		}
 		result, err := h.process(snapshot, authorityID, incoming)
 		outgoing = result
 		return err
@@ -148,13 +155,14 @@ func (h *nodeHandler) process(snapshot Snapshot, authorityID string, incoming re
 	}
 	active := make(map[string]int64, len(snapshot.Clients))
 	for _, client := range snapshot.Clients {
-		if !ValidIdentity(client.ClientID) || client.RequestedBitsPerSecond < 0 {
+		ceiling := snapshot.ActiveCeilings[client.ClientID]
+		if !ValidIdentity(client.ClientID) || client.RequestedBitsPerSecond < 0 || ceiling < 0 || (ceiling > 0 && (client.RequestedBitsPerSecond == 0 || ceiling < client.RequestedBitsPerSecond)) {
 			return nil, errors.New("invalid client demand")
 		}
 		if _, duplicate := active[client.ClientID]; duplicate {
 			return nil, errors.New("duplicate client demand")
 		}
-		active[client.ClientID] = client.RequestedBitsPerSecond
+		active[client.ClientID] = max(client.RequestedBitsPerSecond, ceiling)
 	}
 
 	now := time.Now()
@@ -230,9 +238,15 @@ func (h *nodeHandler) process(snapshot Snapshot, authorityID string, incoming re
 				challenge: challenge, deadline: now.Add(bandwidthlease.Lifetime), authorityID: authorityID,
 			}
 		}
-		entry.requested = max(entry.requested, client.RequestedBitsPerSecond)
+		entry.requested = max(entry.requested, active[client.ClientID])
 		h.pending[client.ClientID] = entry
-		outgoing.Demands = append(outgoing.Demands, toWire(entry.challenge, client.RequestedBitsPerSecond))
+		requested := client.RequestedBitsPerSecond
+		if client.FullShare && snapshot.ActiveCeilings[client.ClientID] > 0 {
+			requested = snapshot.ActiveCeilings[client.ClientID]
+		}
+		offer := toWire(entry.challenge, requested)
+		offer.ActiveCeiling = snapshot.ActiveCeilings[client.ClientID]
+		outgoing.Demands = append(outgoing.Demands, offer)
 	}
 	return outgoing, nil
 }

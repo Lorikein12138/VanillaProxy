@@ -51,6 +51,31 @@ func exchangeFixture(t *testing.T, wrappers ...func(http.Handler) http.Handler) 
 	}, snapshot
 }
 
+func TestNegotiatedActiveCeiling(t *testing.T) {
+	for _, supports := range []bool{false, true} {
+		t.Run(fmt.Sprintf("negotiated-%t", supports), func(t *testing.T) {
+			_, server, target, snap := exchangeFixture(t, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if !supports {
+						r.Header.Del(activeCeilingHeader)
+					}
+					next.ServeHTTP(w, r)
+				})
+			})
+			snap.Store(&Snapshot{Generation: target.Generation, Clients: []ClientDemand{{ClientID: "client-1", RequestedBitsPerSecond: 40000}}, ActiveCeilings: map[string]int64{"client-1": 100000}})
+			demand := exchangeOne(t, server, target)
+			if demand.RequestedBitsPerSecond != 40000 || (demand.ActiveCeiling == 100000) != supports {
+				t.Fatalf("unexpected negotiated rates %+v", demand)
+			}
+			grant := bandwidthlease.Grant{Challenge: demand.Challenge, BitsPerSecond: 100000}
+			_, acks, err := ExchangeWithApplied(t.Context(), server.Client(), target, []bandwidthlease.Grant{grant})
+			if err != nil || (len(acks) == 1) != supports {
+				t.Fatalf("negotiated=%t applied=%v err=%v", supports, acks, err)
+			}
+		})
+	}
+}
+
 func exchangeOne(t *testing.T, server *httptest.Server, target Target, grants ...bandwidthlease.Grant) Demand {
 	t.Helper()
 	demands, err := Exchange(t.Context(), server.Client(), target, grants)
@@ -161,7 +186,7 @@ func TestExchangeRetriesLostZeroReceiptWhenDemandDisappears(t *testing.T) {
 	node, server, target, snapshot := exchangeFixture(t, dropTLSResponse(&drop))
 	initial := exchangeOne(t, server, target)
 	exchangeOne(t, server, target, bandwidthlease.Grant{Challenge: initial.Challenge, BitsPerSecond: 20_000})
-	snapshot.Store(&Snapshot{Generation: target.Generation, Clients: []ClientDemand{{"client-1", 0}}})
+	snapshot.Store(&Snapshot{Generation: target.Generation, Clients: []ClientDemand{{ClientID: "client-1"}}})
 	stop := bandwidthlease.Grant{Challenge: exchangeOne(t, server, target).Challenge}
 	drop.Store(true)
 	if _, _, err := ExchangeWithApplied(t.Context(), server.Client(), target, []bandwidthlease.Grant{stop}); err == nil {
@@ -186,7 +211,7 @@ func TestExchangeReissuesPendingOnZeroCrossings(t *testing.T) {
 	node, server, target, snapshot := exchangeFixture(t)
 	clientID := "client-1"
 	setDemand := func(rate int64) {
-		snapshot.Store(&Snapshot{Generation: target.Generation, Clients: []ClientDemand{{clientID, rate}}})
+		snapshot.Store(&Snapshot{Generation: target.Generation, Clients: []ClientDemand{{ClientID: clientID, RequestedBitsPerSecond: rate}}})
 	}
 	first := exchangeOne(t, server, target)
 	older := bandwidthlease.Grant{Challenge: first.Challenge}

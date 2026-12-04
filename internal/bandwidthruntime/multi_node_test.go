@@ -3,9 +3,11 @@ package bandwidthruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,7 +31,7 @@ type testBandwidthPeer struct {
 	ipc  *bandwidthipc.Client
 }
 
-func startTestBandwidthPeers(t *testing.T, rates map[string]int64, limits LimitsResolver) ([]testBandwidthPeer, *Poller) {
+func startTestBandwidthPeers(t *testing.T, rates map[string]int64, limits LimitsResolver, ids ...string) ([]testBandwidthPeer, *Poller) {
 	t.Helper()
 	clientIDs := make(map[string]struct{}, len(rates))
 	for id := range rates {
@@ -37,7 +39,10 @@ func startTestBandwidthPeers(t *testing.T, rates map[string]int64, limits Limits
 	}
 	var nodes []testBandwidthPeer
 	var targets []RootTarget
-	for _, nodeID := range []string{nodeA, nodeB} {
+	if len(ids) == 0 {
+		ids = []string{nodeA, nodeB}
+	}
+	for _, nodeID := range ids {
 		node, err := StartNode(NodeConfig{
 			NodeID: nodeID, Generation: testGeneration, Authorize: authorizeTestRoot,
 			ClientRates: rates,
@@ -175,7 +180,7 @@ func TestTwoNodesShareClientCapOverTLS(t *testing.T) {
 			completed = append(completed, peer.startPermit(t, ctx, clientID))
 		}
 	}
-	for range 2 {
+	for range 4 {
 		for _, peer := range nodes {
 			pollTestBandwidthPeer(t, ctx, poller, peer.id, nodes, caps)
 		}
@@ -205,6 +210,120 @@ func TestTwoNodesShareClientCapOverTLS(t *testing.T) {
 	}
 }
 
+// Benchmark the actual runtime gate with eight flows and an installed fixed lease.
+func BenchmarkFixedLeaseSmallPermits(b *testing.B) {
+	for _, rate := range []int64{50 * mbps, 100 * mbps, 200 * mbps} {
+		b.Run(fmt.Sprintf("%dMbps", rate/mbps), func(b *testing.B) {
+			node, err := StartNode(NodeConfig{NodeID: nodeA, Generation: testGeneration, Authorize: authorizeTestRoot, ClientRates: map[string]int64{sharedClient: rate}})
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer node.Close()
+			client, err := bandwidthipc.Dial(node.IPCInfo())
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer client.Close()
+			challenge, err := node.leases.Issue(sharedClient)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if err = node.leases.Apply(bandwidthlease.Grant{Challenge: challenge, BitsPerSecond: rate}); err != nil {
+				b.Fatal(err)
+			}
+			const size = 2048
+			b.SetBytes(size)
+			b.ReportAllocs()
+			b.ResetTimer()
+			var wg sync.WaitGroup
+			for i := 0; i < 8; i++ {
+				wg.Go(func() {
+					for n := i; n < b.N; n += 8 {
+						if err := client.Acquire(b.Context(), sharedClient, size); err != nil {
+							b.Error(err)
+							return
+						}
+					}
+				})
+			}
+			wg.Wait()
+		})
+	}
+}
+
+func TestRateSensitiveCompetitorsStartOverTLS(t *testing.T) {
+	const total = 100 * mbps
+	caps := map[string]int64{sharedClient: total}
+	peers, poller := startTestBandwidthPeers(t, caps, func(context.Context, string, string, string) (bandwidthlease.Limits, bool) {
+		return bandwidthlease.Limits{TotalBitsPerSecond: total}, true
+	})
+	for _, p := range peers {
+		p.node.demand[sharedClient] = &clientDemand{pending: 1, pendingBytes: 48 * 1024}
+	}
+	for tick := 0; tick < 32; tick++ {
+		for _, p := range peers {
+			now := p.node.now()
+			admitDemandSample(p.node.demand[sharedClient], now, p.currentRate(sharedClient)*45/100)
+			advanceDemandClock(p.node, time.Second)
+			pollTestBandwidthPeer(t, t.Context(), poller, p.id, peers, caps)
+		}
+	}
+	for _, p := range peers {
+		if r := p.currentRate(sharedClient); r < 40*mbps {
+			t.Errorf("45%% grant-sensitive peer %s stabilized at %d", p.id, r)
+		}
+	}
+}
+
+func TestThreeNodesReassignSlowCapacityOverTLS(t *testing.T) {
+	const total = 100 * mbps
+	caps := map[string]int64{sharedClient: total}
+	peers, poller := startTestBandwidthPeers(t, caps, func(context.Context, string, string, string) (bandwidthlease.Limits, bool) {
+		return bandwidthlease.Limits{TotalBitsPerSecond: total}, true
+	}, nodeA, nodeB, "node-c")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var permits []<-chan error
+	for _, p := range peers {
+		permits = append(permits, p.startPermit(t, ctx, sharedClient))
+	}
+	for range 5 {
+		for _, p := range peers {
+			pollTestBandwidthPeer(t, ctx, poller, p.id, peers, caps)
+		}
+	}
+	for _, ch := range permits {
+		waitTestPermit(t, ctx, ch)
+	}
+	for tick := 0; tick < 65; tick++ {
+		for i, p := range peers {
+			now := p.node.now()
+			rate := p.currentRate(sharedClient)
+			if tick >= 30 && i > 0 {
+				rate = min(rate, 9*mbps)
+			}
+			p.node.mu.Lock()
+			d := p.node.demand[sharedClient]
+			d.pending = 1
+			d.pendingBytes = 48 * 1024
+			admitDemandSample(d, now, rate)
+			p.node.mu.Unlock()
+			advanceDemandClock(p.node, time.Second)
+			pollTestBandwidthPeer(t, ctx, poller, p.id, peers, caps)
+		}
+		if tick == 29 {
+			for _, p := range peers {
+				if got := p.currentRate(sharedClient); got < total/3-1 || got > total/3+1 {
+					t.Fatalf("%s received %d in saturated three-node test", p.id, got)
+				}
+			}
+		}
+		if tick >= 52 && peers[0].currentRate(sharedClient) < 77*mbps {
+			t.Fatalf("tick %d: slow links retained spare capacity: %d/%d/%d", tick, peers[0].currentRate(sharedClient), peers[1].currentRate(sharedClient), peers[2].currentRate(sharedClient))
+		}
+	}
+}
+
 func TestTwoUncappedNodesRebalanceOverTLS(t *testing.T) {
 	const total = 100 * mbps
 	caps := map[string]int64{sharedClient: total}
@@ -224,7 +343,7 @@ func TestTwoUncappedNodesRebalanceOverTLS(t *testing.T) {
 	aPermit := a.startPermit(t, ctx, sharedClient)
 	poll(a)
 	poll(a)
-	assertRates(demandProbeRate, 0)
+	assertRates(total, 0)
 	waitTestPermit(t, ctx, aPermit)
 	for range 20 {
 		a.admitGrantWindow(t, sharedClient)
@@ -300,8 +419,11 @@ func testSparseNodeOverTLS(t *testing.T, total, probe, minSaturated int64, spars
 	}
 	aPermit := a.startPermit(t, ctx, sharedClient)
 	bPermit := b.startPermit(t, ctx, sharedClient)
-	poll()
-	poll()
+	// The first active peer may already hold the full reservation. Let it
+	// acknowledge a reduction before expecting the second permit.
+	for range 4 {
+		poll()
+	}
 	waitTestPermit(t, ctx, aPermit)
 	waitTestPermit(t, ctx, bPermit)
 

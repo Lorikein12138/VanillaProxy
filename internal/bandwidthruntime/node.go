@@ -5,6 +5,7 @@ package bandwidthruntime
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"slices"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthtrace"
 )
 
 const (
@@ -43,6 +45,8 @@ type Node struct {
 	leases         *bandwidthlease.Node
 	ipc            *bandwidthipc.Server
 	handler        http.Handler
+	id             string
+	traceAdmitted  uint64 // Cumulative bytes since node startup for the selected account, protected by mu.
 	generation     string
 	clientRates    map[string]int64
 	clientIDs      []string
@@ -80,6 +84,7 @@ func StartNode(config NodeConfig) (*Node, error) {
 		return nil, errors.New("invalid bandwidth demand or activation timing")
 	}
 	node := &Node{
+		id:             config.NodeID,
 		generation:     config.Generation,
 		clientRates:    make(map[string]int64, len(config.ClientRates)),
 		clientIDs:      make([]string, 0, len(config.ClientRates)),
@@ -236,6 +241,9 @@ func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) e
 		if err == nil {
 			now := n.observeTimeLocked()
 			demand.admit(now, payloadBytes)
+			if bandwidthtrace.Selected(clientID) {
+				n.traceAdmitted += uint64(payloadBytes)
+			}
 		} else if demand.pending == 0 {
 			demand.stopProbe()
 		}
@@ -256,21 +264,39 @@ func (n *Node) withSnapshot(ctx context.Context, _ string, use func(bandwidthexc
 		return err
 	}
 	now := n.observeTimeLocked()
+	var activeCeilings map[string]int64
 	clients := make([]bandwidthexchange.ClientDemand, 0, len(n.demand))
 	for _, clientID := range n.clientIDs {
 		grant, active := n.leases.Current(clientID)
+		if bandwidthtrace.Selected(clientID) && bandwidthtrace.Enabled() {
+			log.Printf("bw_trace leaf node=%q seq=%d applied=%d admitted_bytes=%d", n.id, grant.Challenge.Sequence, grant.BitsPerSecond, n.traceAdmitted)
+		}
 		var requested int64
+		var fullShare bool
 		if demand := n.demand[clientID]; demand != nil {
 			requested = demand.request(now, n.clientRates[clientID], grant.BitsPerSecond, n.demandIdle)
+			if requested > 0 && (demand.pending > 0 || now.Before(demand.lastAdmitted.Add(2*demandWindow))) {
+				if activeCeilings == nil {
+					activeCeilings = make(map[string]int64)
+				}
+				activeCeilings[clientID] = n.clientRates[clientID]
+				// A populated window at its own grant establishes competition for spare
+				// capacity, even when the next grant is already being applied.
+				if demand.competitiveTrialUntil.IsZero() && demand.pending > 0 &&
+					(demand.pending > 1 || demand.older.permits+demand.previous.permits+demand.current.permits >= 2) {
+					demand.competitiveTrialUntil = now.Add(demandProbeApplyLimit)
+				}
+				fullShare = now.Before(demand.competitiveTrialUntil) || demand.previous.saturated(demand.previous.grant) || demand.older.saturated(demand.older.grant)
+			}
 		}
 		if requested == 0 {
 			delete(n.demand, clientID)
 		}
 		if requested > 0 || active {
-			clients = append(clients, bandwidthexchange.ClientDemand{ClientID: clientID, RequestedBitsPerSecond: requested})
+			clients = append(clients, bandwidthexchange.ClientDemand{ClientID: clientID, RequestedBitsPerSecond: requested, FullShare: fullShare})
 		}
 	}
-	err := use(bandwidthexchange.Snapshot{Generation: n.generation, Clients: clients})
+	err := use(bandwidthexchange.Snapshot{Generation: n.generation, Clients: clients, ActiveCeilings: activeCeilings})
 	// Snapshot processing can apply a grant. Record the change before another
 	// permit can be counted, without looking up the rate on each permit.
 	appliedAt := n.observeTimeLocked()
