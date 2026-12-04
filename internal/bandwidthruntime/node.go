@@ -236,6 +236,8 @@ func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) e
 		if err == nil {
 			now := n.observeTimeLocked()
 			demand.admit(now, payloadBytes)
+		} else if demand.pending == 0 {
+			demand.stopProbe()
 		}
 		if currentDemand && demand.pending == 0 && demand.lastAdmitted.IsZero() {
 			delete(n.demand, clientID)
@@ -268,7 +270,15 @@ func (n *Node) withSnapshot(ctx context.Context, _ string, use func(bandwidthexc
 			clients = append(clients, bandwidthexchange.ClientDemand{ClientID: clientID, RequestedBitsPerSecond: requested})
 		}
 	}
-	if err := use(bandwidthexchange.Snapshot{Generation: n.generation, Clients: clients}); err != nil {
+	err := use(bandwidthexchange.Snapshot{Generation: n.generation, Clients: clients})
+	// Snapshot processing can apply a grant. Record the change before another
+	// permit can be counted, without looking up the rate on each permit.
+	appliedAt := n.observeTimeLocked()
+	for clientID, demand := range n.demand {
+		grant, _ := n.leases.Current(clientID)
+		demand.observeGrant(appliedAt, grant.BitsPerSecond)
+	}
+	if err != nil {
 		return err
 	}
 	close(n.changed)

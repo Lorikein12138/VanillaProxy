@@ -101,8 +101,8 @@ func TestPendingLowRatePermitSurvivesIdleAndWallClockRollback(t *testing.T) {
 	}
 	node.mu.Lock()
 	retained := node.demand[sharedClient] == state && state.pending == 1 && state.pendingBytes == 32*1024
-	historyCleared := state.lastAdmitted.IsZero() && state.admittedBytes == 0 && state.previousBytes == 0 &&
-		state.olderBytes == 0 && state.admittedPermits == 0 && state.previousPermits == 0
+	historyCleared := state.lastAdmitted.IsZero() && state.current.bytes == 0 && state.previous.bytes == 0 &&
+		state.older.bytes == 0 && state.current.permits == 0 && state.previous.permits == 0
 	node.mu.Unlock()
 	if !retained || !historyCleared {
 		t.Fatalf("clock rollback: retained pending demand = %v, cleared histories = %v", retained, historyCleared)
@@ -233,45 +233,252 @@ func TestSinglePendingSaturatedFlowReachesCapAndReturnsToProbe(t *testing.T) {
 		if got := demand.request(now, capRate, 0, defaultDemandIdle); got != probe {
 			t.Fatalf("initial sparse permit requested %d, want %d", got, probe)
 		}
-		demand.pendingBytes = 2 * 1024
+		demand.pendingBytes = 48 * 1024
 		grant := demand.request(now, capRate, 0, defaultDemandIdle)
-		if grant < 2*1024*8 || grant > capRate {
-			t.Fatalf("initial request for 2 KiB = %d, cap %d", grant, capRate)
+		if grant != min(int64(48*1024*8), capRate) {
+			t.Fatalf("initial request for 48 KiB = %d, cap %d", grant, capRate)
 		}
-
-		for window := range 5 {
-			// One outstanding request at a time, including exactly one admit
-			// in each of the first two windows at the slower startup grant.
-			completed := grant / 8
-			if window >= 2 {
-				// Token wake-ups and CPU cost can hold measured goodput below
-				// the entry threshold even though every request finds work.
-				completed = completed * 45 / 100
-			}
-			for remaining := int(completed); remaining > 0; {
-				size := min(remaining, bandwidth.MaxChunkBytes)
-				demand.pending, demand.pendingBytes = 1, int64(size)
-				demand.pending, demand.pendingBytes = 0, 0
-				demand.admit(now, size)
-				remaining -= size
-			}
-			demand.pending, demand.pendingBytes = 1, 2*1024
+		for range 16 {
+			demand.observeGrant(now, grant)
+			admitDemandSample(&demand, now, grant)
 			now = now.Add(time.Second)
-			got := demand.request(now, capRate, grant, defaultDemandIdle)
-			want := capRate
-			if window == 0 {
-				want = grant
+			grant = demand.request(now, capRate, grant, defaultDemandIdle)
+			if grant == capRate {
+				break
 			}
-			if got != want {
-				t.Fatalf("saturated flow after window %d requested %d, want %d", window, got, want)
-			}
-			grant = got
+		}
+		if grant != capRate {
+			t.Fatalf("steady saturated flow requested %d, want %d", grant, capRate)
 		}
 		demand.pending, demand.pendingBytes = 0, 0
-		now = now.Add(2 * time.Second)
+		now = now.Add(3 * time.Second)
 		if got := demand.request(now, capRate, grant, defaultDemandIdle); got != probe {
 			t.Fatalf("after two empty windows, request = %d, want %d", got, probe)
 		}
+	}
+}
+
+func admitDemandSample(demand *clientDemand, now time.Time, rate int64) {
+	for remaining := int(rate / 8); remaining > 0; {
+		size := min(remaining, bandwidth.MaxChunkBytes)
+		demand.admit(now, size)
+		remaining -= size
+	}
+}
+
+func TestSteadyDemandReclaimsUnusedSharedGrants(t *testing.T) {
+	const total int64 = 100 * mbps
+	const slow int64 = 9 * mbps
+	ids := []string{"fast", "slow-a", "slow-b"}
+	grants := []int64{total/3 + 1, total / 3, total / 3}
+	var demands [3]clientDemand
+	now := time.Unix(10, 0)
+	for i := range demands {
+		demands[i].pending = 1
+		demands[i].pendingBytes = 48 * 1024
+	}
+	// The slow nodes may have many simultaneous permits queued.
+	demands[1].pending, demands[1].pendingBytes = 200, 200*48*1024
+	step := func(offered [3]int64) {
+		for i := range demands {
+			demands[i].observeGrant(now, grants[i])
+			admitDemandSample(&demands[i], now, min(grants[i], offered[i]))
+		}
+		now = now.Add(demandWindow)
+		var contenders []nodeDemand
+		for i := range demands {
+			contenders = append(contenders, nodeDemand{ids[i], demands[i].request(now, total, grants[i], defaultDemandIdle)})
+		}
+		for i := range grants {
+			grants[i] = fairShare(ids[i], total, contenders)
+		}
+		if grants[0]+grants[1]+grants[2] > total {
+			t.Fatalf("shared total exceeded: %v", grants)
+		}
+	}
+	for range 3 {
+		step([3]int64{total, total, total})
+	}
+	for i := range 24 {
+		step([3]int64{total, slow, slow})
+		if i >= 11 && (grants[0] < 75*mbps || grants[1] > 12_500_000 || grants[2] > 12_500_000) {
+			t.Fatalf("slow peers kept unused grants in window %d: %v", i+1, grants)
+		}
+	}
+	for i := range 24 {
+		step([3]int64{slow, total, total})
+		if i >= 11 && (grants[0] > 12_500_000 || grants[1] < 40*mbps || grants[2] < 40*mbps) {
+			t.Fatalf("previously slow peers did not regain grants in window %d: %v", i+1, grants)
+		}
+	}
+}
+
+func TestSteadyDemandReleasesUnusedNodeCap(t *testing.T) {
+	const capRate int64 = 30 * mbps
+	var demand clientDemand
+	demand.pending, demand.pendingBytes = 100, 100*48*1024
+	now := time.Unix(10, 0)
+	grant := capRate
+	for i := range 18 {
+		demand.observeGrant(now, grant)
+		admitDemandSample(&demand, now, min(grant, 7_500_000))
+		now = now.Add(demandWindow)
+		grant = demand.request(now, capRate, grant, defaultDemandIdle)
+		if i >= 3 && (grant < 9*mbps || grant > 10*mbps) {
+			t.Fatalf("window %d requested %d, want near 9.375 Mbps", i+1, grant)
+		}
+	}
+	for range 12 {
+		demand.observeGrant(now, grant)
+		admitDemandSample(&demand, now, grant)
+		now = now.Add(demandWindow)
+		grant = demand.request(now, capRate, grant, defaultDemandIdle)
+		if grant > capRate {
+			t.Fatalf("request exceeded node cap: %d", grant)
+		}
+	}
+	if grant != capRate {
+		t.Fatalf("saturated node requested %d, want %d", grant, capRate)
+	}
+}
+
+func TestSkippedDemandWindowAndGrantChangeDoNotReuseSaturation(t *testing.T) {
+	const grant, capRate int64 = 10 * mbps, 100 * mbps
+	var demand clientDemand
+	demand.pending, demand.pendingBytes = 1, 48*1024
+	now := time.Unix(10, 0)
+	demand.observeGrant(now, grant)
+	admitDemandSample(&demand, now, grant)
+	now = now.Add(2 * demandWindow)
+	if got := demand.request(now, capRate, grant, defaultDemandIdle); got > grant+grant/4 || demand.previous.permits != 0 || demand.older.permits == 0 {
+		t.Fatalf("missing window reused saturation: demand=%d, state=%+v", got, demand)
+	}
+	admitDemandSample(&demand, now, grant)
+	// A rate switch mid-window prevents attributing all its bytes to the new rate.
+	demand.observeGrant(now.Add(demandWindow/2), grant/2)
+	if got := demand.request(now.Add(demandWindow), capRate, grant/2, defaultDemandIdle); got > grant+grant/4 || demand.previous.grant != 0 {
+		t.Fatalf("transition window reused saturation: demand=%d, state=%+v", got, demand)
+	}
+}
+
+func TestRateSensitiveDemandRestoresUsefulGrantBeforeReclaiming(t *testing.T) {
+	const initial int64 = 100 * mbps / 3
+	const capRate int64 = 100 * mbps
+	var demand clientDemand
+	demand.pending, demand.pendingBytes = 1, 48*1024
+	now := time.Unix(10, 0)
+	grant, requested := initial, initial
+	demand.observeGrant(now, grant)
+	step := func(admitted func(int64) int64) {
+		admitDemandSample(&demand, now, admitted(grant)/2)
+		middle := now.Add(demandWindow / 2)
+		grant = requested
+		demand.observeGrant(middle, grant)
+		admitDemandSample(&demand, middle, admitted(grant)/2)
+		now = now.Add(demandWindow)
+		requested = demand.request(now, capRate, grant, defaultDemandIdle)
+	}
+	// Establish two windows before testing the causal effect of an actual cut.
+	sawCut, restored := false, false
+	for range 16 {
+		step(func(rate int64) int64 { return rate * 45 / 100 })
+		if grant < initial {
+			sawCut = true
+		}
+		if sawCut && grant == initial {
+			restored = true
+		}
+		if restored && grant != initial {
+			t.Fatalf("useful grant resumed collapsing at %d bps", grant)
+		}
+	}
+	if !restored {
+		t.Fatalf("loss after a granted cut was not restored: %d", grant)
+	}
+	for i := range 12 {
+		step(func(rate int64) int64 { return min(rate, 9*mbps) })
+		if i >= 4 && (grant < 9*mbps || grant > 12_500_000) {
+			t.Fatalf("fixed 9 Mbps did not release stale recovery in window %d: %d", i+1, grant)
+		}
+	}
+}
+
+func TestSlowPollReductionWaitsForTwoWindowsAfterApplication(t *testing.T) {
+	const high int64 = 100 * mbps
+	const reduced int64 = 56_250_000
+	node := startDemandTestNode(t, NodeConfig{ClientRates: map[string]int64{sharedClient: high}})
+	applyDemandTestGrant(t, node, high)
+	demand := &clientDemand{pending: 1, pendingBytes: 48 * 1024}
+	node.demand[sharedClient] = demand
+	var now time.Time
+	node.now = func() time.Time { return now }
+	at := func(second int64, milliseconds int64) time.Time {
+		return time.Unix(second, int64(time.Millisecond)*milliseconds)
+	}
+	grant, nextGrant := high, high
+	demand.observeGrant(at(5, 0), grant)
+	var requested int64
+	for second := int64(5); second <= 55; second++ {
+		admitDemandSample(demand, at(second, 250), grant*45/100)
+		if second < 9 || second%2 == 0 {
+			continue
+		}
+		now = at(second, 550)
+		if err := node.withSnapshot(t.Context(), "test", func(snapshot bandwidthexchange.Snapshot) error {
+			if len(snapshot.Clients) != 1 {
+				t.Fatalf("poll %d lost active demand: %+v", second, snapshot.Clients)
+			}
+			requested = snapshot.Clients[0].RequestedBitsPerSecond
+			if grant != nextGrant {
+				grant = nextGrant
+				applyDemandTestGrant(t, node, grant)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		nextGrant = requested
+		switch second {
+		case 9, 11, 13:
+			if requested != reduced {
+				t.Fatalf("poll %d requested %d, want to hold trial at %d", second, requested, reduced)
+			}
+		case 15:
+			if requested != high || grant != reduced {
+				t.Fatalf("poll %d requested/applied %d/%d, want recovery %d/%d", second, requested, grant, high, reduced)
+			}
+		case 17:
+			if grant != high {
+				t.Fatalf("poll %d grant %d, want recovered grant %d", second, grant, high)
+			}
+		default:
+			if grant < reduced || requested < reduced {
+				t.Fatalf("subsequent trial compounded the rate cut at poll %d: %d/%d", second, requested, grant)
+			}
+		}
+	}
+}
+
+func TestSnapshotMarksGrantInItsActualWindow(t *testing.T) {
+	const high int64 = 100 * mbps
+	node := startDemandTestNode(t, NodeConfig{ClientRates: map[string]int64{sharedClient: high}})
+	applyDemandTestGrant(t, node, high)
+	demand := &clientDemand{pending: 1, pendingBytes: 48 * 1024}
+	node.demand[sharedClient] = demand
+	window := time.Unix(10, 0)
+	now := window.Add(demandWindow - time.Millisecond)
+	node.now = func() time.Time { return now }
+	demand.observeGrant(window, high)
+	admitDemandSample(demand, window, 45*mbps)
+	if err := node.withSnapshot(t.Context(), "test", func(bandwidthexchange.Snapshot) error {
+		now = window.Add(demandWindow + time.Millisecond)
+		applyDemandTestGrant(t, node, 56_250_000)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !demand.window.Equal(window.Add(demandWindow)) || demand.previous.grant != high || demand.current.grant != 0 {
+		t.Fatalf("grant switch was attributed to the wrong window: %+v", demand)
 	}
 }
 
@@ -307,6 +514,7 @@ func TestAdjacentOneBytePermitsCanReachLowCap(t *testing.T) {
 		if got := demand.request(now, capRate, 0, defaultDemandIdle); got != 0 {
 			t.Fatalf("cold account at %d bps requested %d", capRate, got)
 		}
+		demand.observeGrant(now, oneByteRate)
 		demand.admit(now, 1)
 		if got := demand.request(now.Add(demandWindow), capRate, oneByteRate, defaultDemandIdle); got != oneByteRate {
 			t.Fatalf("isolated byte at %d bps requested %d, want %d", capRate, got, oneByteRate)
