@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -154,7 +155,7 @@ func TestManagedDispatchLinkPreservesDatagramsAndSharedAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, credential := range []string{"credential-a", "credential-b"} {
-		first, second := testBuffer(7), testBuffer(11)
+		first, second := testBuffer(64*1024), testBuffer(11)
 		first.UDP, second.UDP = &dest, &dest
 		var index int
 		link := &transport.Link{
@@ -178,7 +179,7 @@ func TestManagedDispatchLinkPreservesDatagramsAndSharedAccount(t *testing.T) {
 			t.Fatalf("forwarded %d packets, want 2", index)
 		}
 	}
-	want := []int{7, 7, 11, 11, 7, 7, 11, 11}
+	want := []int{64 * 1024, 64 * 1024, 11, 11, 64 * 1024, 64 * 1024, 11, 11}
 	if len(charges) != len(want) {
 		t.Fatalf("charges %v, want %v", charges, want)
 	}
@@ -214,41 +215,80 @@ func TestUnmanagedDispatchIsUnchanged(t *testing.T) {
 }
 
 func TestChunkLimitAndCancelledWrite(t *testing.T) {
+	const tcpChunk = 48 * 1024
 	ctx, cancel := context.WithCancel(context.Background())
 	var charges, writes []int
 	writer := newWriter(ctx, writerFunc(func(mb buf.MultiBuffer) error {
-		writes = append(writes, int(mb.Len()))
-		buf.ReleaseMulti(mb)
+		defer buf.ReleaseMulti(mb)
+		size := int(mb.Len())
+		if len(charges) != len(writes)+1 || charges[len(writes)] != size {
+			t.Fatalf("forwarded %d after charges %v and writes %v", size, charges, writes)
+		}
+		writes = append(writes, size)
 		return nil
 	}), func(ctx context.Context, client string, n int) error {
 		charges = append(charges, n)
 		return nil
 	}, "account", false)
 	defer writer.Close()
-	if err := writer.WriteMultiBuffer(buf.MultiBuffer{testBuffer(maxChunkBytes + 13)}); err != nil {
+	if err := writer.WriteMultiBuffer(buf.MultiBuffer{testBuffer(tcpChunk + 13)}); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
 	if err := writer.WriteMultiBuffer(buf.MultiBuffer{testBuffer(1)}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("write error %v, want context.Canceled", err)
 	}
-	if len(charges) != 2 || charges[0] != maxChunkBytes || charges[1] != 13 ||
-		len(writes) != 2 || writes[0] != maxChunkBytes || writes[1] != 13 {
+	if len(charges) != 2 || charges[0] != tcpChunk || charges[1] != 13 ||
+		len(writes) != 2 || writes[0] != tcpChunk || writes[1] != 13 {
 		t.Fatalf("charges %v, writes %v", charges, writes)
 	}
 }
 
+func TestTCPChunksPreserveDatagramBoundaries(t *testing.T) {
+	const kib = 1024
+	dest := net.UDPDestination(net.DomainAddress("example.test"), 443)
+	var charges, writes []int
+	writer := newWriter(t.Context(), writerFunc(func(mb buf.MultiBuffer) error {
+		defer buf.ReleaseMulti(mb)
+		if len(writes) == 2 && (len(mb) != 1 || mb[0].UDP != &dest) {
+			t.Fatal("datagram lost its boundary or destination")
+		}
+		writes = append(writes, int(mb.Len()))
+		return nil
+	}), func(_ context.Context, _ string, n int) error {
+		charges = append(charges, n)
+		return nil
+	}, "account", false)
+	defer writer.Close()
+
+	packet := testBuffer(64 * kib)
+	packet.UDP = &dest
+	if err := writer.WriteMultiBuffer(buf.MultiBuffer{testBuffer(40 * kib), testBuffer(8 * kib), testBuffer(8 * kib), packet, testBuffer(3)}); err != nil {
+		t.Fatal(err)
+	}
+	oversized := testBuffer(64*kib + 1)
+	oversized.UDP = &dest
+	if err := writer.WriteMultiBuffer(buf.MultiBuffer{oversized}); err == nil {
+		t.Fatal("oversized datagram passed the gate")
+	}
+	want := []int{48 * kib, 8 * kib, 64 * kib, 3}
+	if !slices.Equal(charges, want) || !slices.Equal(writes, want) {
+		t.Fatalf("charges = %v, writes = %v, want %v", charges, writes, want)
+	}
+}
+
 func TestReaderReturnsFinalDataAndError(t *testing.T) {
+	const tcpChunk = 48 * 1024
 	reader := newReader(context.Background(), readerFunc(func() (buf.MultiBuffer, error) {
-		return buf.MultiBuffer{testBuffer(maxChunkBytes + 5)}, io.EOF
+		return buf.MultiBuffer{testBuffer(tcpChunk + 5)}, io.EOF
 	}), func(context.Context, string, int) error { return nil }, "account", false)
 	defer reader.release()
 
 	mb, err := reader.ReadMultiBuffer()
 	size := int(mb.Len())
 	buf.ReleaseMulti(mb)
-	if size != maxChunkBytes || err != nil {
-		t.Fatalf("first read = %d bytes, %v; want %d bytes, nil", size, err, maxChunkBytes)
+	if size != tcpChunk || err != nil {
+		t.Fatalf("first read = %d bytes, %v; want %d bytes, nil", size, err, tcpChunk)
 	}
 
 	mb, err = reader.ReadMultiBuffer()
