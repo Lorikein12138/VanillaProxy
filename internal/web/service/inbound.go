@@ -233,7 +233,7 @@ func (s *InboundService) annotateLocalOriginGuid(inbounds []*model.Inbound) {
 	}
 }
 
-// GetInboundsSlim returns the same list of inbounds as GetInbounds but
+// GetInboundsSlim returns the panel's inbounds in subscription order and
 // strips every per-client field other than email / enable / comment from
 // settings.clients and skips UUID/SubId enrichment on ClientStats. The
 // inbounds page only needs those three to roll up client counts and
@@ -246,7 +246,8 @@ func (s *InboundService) annotateLocalOriginGuid(inbounds []*model.Inbound) {
 func (s *InboundService) GetInboundsSlim(userId int) ([]*model.Inbound, error) {
 	db := database.GetDB()
 	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).Order("id ASC").Find(&inbounds).Error
+	err := db.Model(model.Inbound{}).Where("user_id = ?", userId).
+		Order("sub_sort_index ASC, id ASC").Find(&inbounds).Error
 	if err == nil {
 		err = attachClientStats(db, inbounds)
 	}
@@ -401,7 +402,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		Select("inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.stream_settings, inbounds.settings, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow, "+bandwidthInboundNodeColumns).
 		Joins("LEFT JOIN nodes ON nodes.id = inbounds.node_id").
 		Where("inbounds.user_id = ?", userId).
-		Order("inbounds.id ASC").
+		Order("inbounds.sub_sort_index ASC, inbounds.id ASC").
 		Scan(&rows).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err

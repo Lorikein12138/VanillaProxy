@@ -2,12 +2,46 @@ package service
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+func TestInboundPanelListsFollowSubscriptionOrder(t *testing.T) {
+	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
+	inbounds := []model.Inbound{
+		{UserId: 1, Tag: "last", Protocol: model.VLESS, SubSortIndex: 4},
+		{UserId: 1, Tag: "first", Protocol: model.VLESS, SubSortIndex: -2},
+		{UserId: 1, Tag: "second", Protocol: model.Hysteria, SubSortIndex: -2},
+		{UserId: 2, Tag: "other", Protocol: model.VLESS, SubSortIndex: -3},
+	}
+	if err := database.GetDB().Create(&inbounds).Error; err != nil {
+		t.Fatal(err)
+	}
+	want := []int{inbounds[1].Id, inbounds[2].Id, inbounds[0].Id}
+	svc := &InboundService{}
+	slim, err := svc.GetInboundsSlim(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options, err := svc.GetInboundOptions(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slimIDs, optionIDs []int
+	for _, inbound := range slim {
+		slimIDs = append(slimIDs, inbound.Id)
+	}
+	for _, option := range options {
+		optionIDs = append(optionIDs, option.Id)
+	}
+	if !slices.Equal(slimIDs, want) || !slices.Equal(optionIDs, want) {
+		t.Fatalf("slim IDs = %v, option IDs = %v, want %v", slimIDs, optionIDs, want)
+	}
+}
 
 func TestSetInboundSubSortIndexLeavesSettingsUntouched(t *testing.T) {
 	dbtest.InitDB(t, filepath.Join(t.TempDir(), "x-ui.db"))
