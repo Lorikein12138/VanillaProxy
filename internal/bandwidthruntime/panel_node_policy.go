@@ -47,7 +47,6 @@ type nodePolicyState struct {
 	digest   string
 	accounts map[string]nodePolicyAccount
 	rates    map[string]int64
-	managed  map[string]struct{}
 }
 
 type nodePolicyAccount struct {
@@ -59,7 +58,6 @@ type automaticNodePolicy struct {
 	file      nodePolicyFile
 	nodeID    string
 	authorize bandwidthexchange.Authorize
-	static    map[string]int64
 
 	applyMu sync.Mutex
 	// The immutable state pointer is protected by Node.mu.
@@ -71,7 +69,7 @@ type automaticNodePolicy struct {
 func (n *Node) startAutomaticPolicy(config NodeConfig) error {
 	policy := &automaticNodePolicy{
 		file: *config.automaticPolicy, nodeID: config.NodeID,
-		authorize: config.Authorize, static: maps.Clone(n.clientRates),
+		authorize: config.Authorize,
 	}
 	n.policy = policy
 	snapshot, err := policy.file.load()
@@ -221,7 +219,7 @@ func (n *Node) buildPolicyState(snapshot bandwidthexchange.PolicySnapshot) (*nod
 	}
 	state := &nodePolicyState{
 		digest: snapshot.Digest(), accounts: make(map[string]nodePolicyAccount, len(snapshot.Accounts)),
-		rates: maps.Clone(n.policy.static), managed: make(map[string]struct{}),
+		rates: make(map[string]int64),
 	}
 	for _, account := range snapshot.Accounts {
 		bindings := account.EffectiveBindings()
@@ -233,12 +231,7 @@ func (n *Node) buildPolicyState(snapshot bandwidthexchange.PolicySnapshot) (*nod
 		if account.ClientID == "" {
 			continue
 		}
-		state.managed[account.ClientID] = struct{}{}
-		rate := account.RequestedBitsPerSecond
-		if staticRate, exists := n.policy.static[account.ClientID]; exists {
-			rate = min(staticRate, rate)
-		}
-		state.rates[account.ClientID] = rate
+		state.rates[account.ClientID] = account.RequestedBitsPerSecond
 	}
 	if state.digest == "" || len(state.rates) > bandwidthexchange.MaxClients {
 		return nil, errors.New("invalid stored bandwidth policy bindings")
@@ -277,12 +270,7 @@ func (n *Node) applyPolicy(ctx context.Context, snapshot bandwidthexchange.Polic
 
 func (n *Node) installPolicyLocked(state *nodePolicyState) {
 	for id, oldRate := range n.clientRates {
-		wasAutomatic := n.policy.state == nil
-		if n.policy.state != nil {
-			_, wasAutomatic = n.policy.state.managed[id]
-		}
-		_, remainsAutomatic := state.managed[id]
-		if rate := state.rates[id]; rate < oldRate || (wasAutomatic && !remainsAutomatic) {
+		if rate := state.rates[id]; rate < oldRate {
 			n.revokeClientLocked(id)
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/crypto/nodetoken"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
@@ -29,6 +30,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type HeartbeatPatch struct {
@@ -467,18 +469,23 @@ func (s *NodeService) Create(n *model.Node) error {
 	if err := s.normalize(n); err != nil {
 		return err
 	}
-	db := database.GetDB()
-	if !nodetoken.Enabled() {
-		return db.Create(n).Error
-	}
 	plaintext := n.ApiToken
-	return db.Transaction(func(tx *gorm.DB) error {
+	encrypted := nodetoken.Enabled()
+	return runSerializedTx(func(tx *gorm.DB) error {
 		// The id-bound ciphertext can only be produced after insertion. Never put
 		// plaintext in the initial tuple: PostgreSQL WAL would retain it.
-		n.ApiToken = ""
-		defer func() { n.ApiToken = plaintext }()
+		if encrypted {
+			n.ApiToken = ""
+			defer func() { n.ApiToken = plaintext }()
+		}
 		if err := tx.Create(n).Error; err != nil {
 			return err
+		}
+		if err := recordNewBandwidthNode(tx, n); err != nil {
+			return err
+		}
+		if !encrypted {
+			return nil
 		}
 		enc, err := nodetoken.Encrypt(n.Id, plaintext)
 		if err != nil {
@@ -491,6 +498,29 @@ func (s *NodeService) Create(n *model.Node) error {
 		// create response echoes the same usable value GetById would return.
 		return tx.Model(model.Node{}).Where("id = ?", n.Id).Update("api_token", enc).Error
 	})
+}
+
+func recordNewBandwidthNode(tx *gorm.DB, node *model.Node) error {
+	continuous := node.Guid == ""
+	if continuous {
+		// A database copied from a panel without identity records can still
+		// contain a cap for a previously assigned node ID.
+		const nodeRates = "COALESCE(NULLIF(TRIM(CAST(node_bits_per_second AS TEXT)), ''), '{}')"
+		condition := "EXISTS (SELECT 1 FROM json_each(" + nodeRates + ") WHERE key = ?)"
+		if tx.Name() == "postgres" {
+			condition = "jsonb_exists(CAST(" + nodeRates + " AS jsonb), ?)"
+		}
+		var policies []model.ClientBandwidth
+		read := tx.Select("client_id").Where(condition, synthNodeGuid(node.Id)).Limit(1).Find(&policies)
+		if read.Error != nil {
+			return read.Error
+		}
+		continuous = read.RowsAffected == 0
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "node_id"}},
+		DoUpdates: clause.Assignments(map[string]any{"continuous": false}),
+	}).Create(&model.RemovedBandwidthNode{NodeID: node.Id, Continuous: continuous}).Error
 }
 
 func (s *NodeService) CreateFromRequest(req *NodeMutationRequest) (*NodeView, error) {
@@ -851,32 +881,21 @@ func FilterNodeSnapshot(n *model.Node, snap *runtime.TrafficSnapshot) {
 }
 
 func (s *NodeService) Delete(id int) error {
-	db := database.GetDB()
-	// Refuse to delete a node that still owns inbounds: dropping the node row
-	// while inbounds keep its node_id leaves orphaned, dangling references that
-	// confuse node sync, subscriptions and cleanup. The operator must detach or
-	// remove those inbounds first. (DB-002)
-	var attached int64
-	if err := db.Model(&model.Inbound{}).Where("node_id = ?", id).Count(&attached).Error; err != nil {
-		return err
-	}
-	if attached > 0 {
-		return common.NewError(fmt.Sprintf("cannot delete node: %d inbound(s) still attached to it; detach or delete them first", attached))
-	}
-	// Capture the node's guid before deleting the row so we can drop its per-node
-	// IP attribution. NodeClientIp is keyed by the node's attribution key, which
-	// is its guid normally but its node-unique key for a cloned/ambiguous-guid
-	// node (see effectiveNodeKey) — so we purge both below.
-	var guid string
-	var n model.Node
-	if err := db.Select("guid").Where("id = ?", id).First(&n).Error; err == nil {
-		guid = n.Guid
-	}
-	// Delete the node row and its per-node child rows atomically. Remove the
-	// children (traffic baselines, IP attribution) before the parent node row so
-	// the ordering already matches a future ON DELETE constraint. Delete stays
-	// tolerant of a missing node row so it can still clean up orphaned baselines.
-	if err := db.Transaction(func(tx *gorm.DB) error {
+	if err := runSerializedTx(func(tx *gorm.DB) error {
+		var node model.Node
+		read := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, guid").Where("id = ?", id).Find(&node)
+		if read.Error != nil {
+			return read.Error
+		}
+		// Keep the node and its identity until all assigned inbounds are detached.
+		var attached int64
+		if err := tx.Model(&model.Inbound{}).Where("node_id = ?", id).Count(&attached).Error; err != nil {
+			return err
+		}
+		if attached > 0 {
+			return common.NewError(fmt.Sprintf("cannot delete node: %d inbound(s) still attached to it; detach or delete them first", attached))
+		}
+		// Remove child rows first. A repeat call can still clear orphaned baselines.
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientTraffic{}).Error; err != nil {
 			return err
 		}
@@ -887,13 +906,29 @@ func (s *NodeService) Delete(id int) error {
 			return err
 		}
 		guids := []string{synthNodeGuid(id)}
-		if guid != "" {
-			guids = append(guids, guid)
+		if node.Guid != "" {
+			guids = append(guids, node.Guid)
 		}
 		if err := tx.Where("node_guid IN ?", guids).Delete(&model.NodeClientIp{}).Error; err != nil {
 			return err
 		}
-		return tx.Where("id = ?", id).Delete(&model.Node{}).Error
+		if read.RowsAffected == 0 {
+			return nil
+		}
+		removed := tx.Where("id = ?", id).Delete(&model.Node{})
+		if removed.Error != nil || removed.RowsAffected == 0 {
+			return removed.Error
+		}
+		identity := tx.Model(&model.RemovedBandwidthNode{}).Where("node_id = ?", id).Updates(map[string]any{
+			"retired":    true,
+			"continuous": gorm.Expr("continuous AND NOT retired AND guid <> '' AND guid = ?", node.Guid),
+		})
+		if identity.Error != nil || identity.RowsAffected > 0 {
+			return identity.Error
+		}
+		// A preexisting node lacks continuous evidence. Reserve its ID so a
+		// later reuse cannot make old overrides look like newly tracked policy.
+		return tx.Create(&model.RemovedBandwidthNode{NodeID: id, Retired: true}).Error
 	}); err != nil {
 		return err
 	}
@@ -1006,7 +1041,6 @@ func (s *NodeService) UpdatePanels(ids []int, dev bool) ([]NodeUpdateResult, err
 }
 
 func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
-	db := database.GetDB()
 	// Map updates bypass GORM field serializers. Encode the availability list
 	// explicitly so it survives list requests and panel restarts.
 	unavailable, err := json.Marshal(p.UnavailableMetrics)
@@ -1029,23 +1063,11 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 		"xray_state":          p.XrayState,
 		"xray_error":          p.XrayError,
 	}
-	// Only learn the GUID; never clear a known one if an old-build node (or a
-	// failed probe) reports none, so the stable identity survives blips.
-	if p.Guid != "" {
-		updates["guid"] = p.Guid
-		s.warnOnDuplicateGuid(id, p.Guid)
-	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			return err
-		}
-		if p.Guid != "" {
-			return tx.Model(&model.RemoteBandwidthProxyBinding{}).Where("node_id = ? AND origin_guid <> ? AND policy_active", id, p.Guid).
-				Update("policy_active", false).Error
-		}
-		return nil
-	}); err != nil {
+	if err := writeNodeHeartbeat(id, p.Guid, updates); err != nil {
 		return err
+	}
+	if p.Guid != "" {
+		s.warnOnDuplicateGuid(id, p.Guid)
 	}
 	if p.Status == "online" {
 		now := time.Unix(p.LastHeartbeat, 0)
@@ -1061,6 +1083,54 @@ func (s *NodeService) UpdateHeartbeat(id int, p HeartbeatPatch) error {
 		}
 	}
 	return nil
+}
+
+func writeNodeHeartbeat(id int, guid string, updates map[string]any) error {
+	db := database.GetDB()
+	// Blank reports from old builds or failed probes leave identity untouched.
+	if guid == "" {
+		return db.Model(&model.Node{}).Where("id = ?", id).Updates(updates).Error
+	}
+	freezeStaleBindings := func(tx *gorm.DB) error {
+		return tx.Model(&model.RemoteBandwidthProxyBinding{}).Where("node_id = ? AND origin_guid <> ? AND policy_active", id, guid).
+			Update("policy_active", false).Error
+	}
+	var unchanged bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		// Match the GUID in the UPDATE so a concurrent identity change cannot
+		// turn a routine heartbeat into an unguarded identity write.
+		result := tx.Model(&model.Node{}).Where("id = ? AND guid = ?", id, guid).Updates(updates)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		unchanged = true
+		return freezeStaleBindings(tx)
+	})
+	if err != nil || unchanged {
+		return err
+	}
+	return runSerializedTx(func(tx *gorm.DB) error {
+		var node model.Node
+		result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id, guid").Where("id = ?", id).Find(&node)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		if node.Guid != guid {
+			record := tx.Model(&model.RemovedBandwidthNode{}).Where("node_id = ? AND continuous AND NOT retired", id)
+			if node.Guid == "" && bandwidthexchange.ValidIdentity(guid) && !strings.HasPrefix(guid, "node:") {
+				if err := record.Where("guid = ''").Update("guid", guid).Error; err != nil {
+					return err
+				}
+			} else if err := record.Update("continuous", false).Error; err != nil {
+				return err
+			}
+			updates["guid"] = guid
+		}
+		if err := tx.Model(&model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		return freezeStaleBindings(tx)
+	})
 }
 
 // warnedDupGuid remembers the (nodeID -> guid) pairs already warned about so a

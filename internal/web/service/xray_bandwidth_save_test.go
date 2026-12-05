@@ -2,12 +2,16 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +20,11 @@ import (
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthruntime"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
 )
 
@@ -82,11 +88,15 @@ func TestSaveBandwidthXrayTemplateAllowsStockAnonymousInbound(t *testing.T) {
 	}
 }
 
-func TestSaveBandwidthXrayInboundChecksActiveNativeAccounts(t *testing.T) {
+func TestSaveBandwidthXrayInboundRequiresProxyOwnership(t *testing.T) {
 	setupEnablePortTest(t)
 	setupBandwidthSaveNode(t)
 	svc := &InboundService{}
-	const exact = `{"accounts":[{"user":"peer","pass":"secret"}]}`
+	owner := model.ClientRecord{Email: "peer"}
+	if err := database.GetDB().Create(&owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	exact := fmt.Sprintf(`{"accounts":[{"user":"peer","pass":"secret","bandwidthClientId":%d}]}`, owner.Id)
 	const wrongCase = `{"accounts":[{"user":"Peer","pass":"secret"}]}`
 	candidate := &model.Inbound{Tag: "canonical-http", Protocol: model.HTTP, Enable: true, Port: 40491, Settings: wrongCase}
 	if _, _, err := svc.AddInbound(candidate); err == nil || !strings.Contains(err.Error(), "canonical account binding") {
@@ -112,7 +122,7 @@ func TestSaveBandwidthXrayInboundChecksActiveNativeAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := svc.SetInboundEnable(saved.Id, true); err != nil {
-		t.Fatalf("enable with an exact account failed: %v", err)
+		t.Fatalf("enable with a database proxy owner failed: %v", err)
 	}
 	saved, err = svc.GetInbound(saved.Id)
 	if err != nil {
@@ -190,7 +200,8 @@ func TestSaveBandwidthGeneratedPanelFieldsReachPrivateChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, bindings, err := prepareBandwidthXrayConfig(false, generated, panel.AccountID)
+	applyTestBandwidthXrayPolicy(t, panel, generated, map[string]string{"peer": "shared-account", "wg-peer": "shared-account"})
+	prepared, bindings, err := prepareBandwidthXrayConfigWithPolicy(false, generated, panel.AccountID, panel.AutomaticAccountLookup())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +241,7 @@ func TestSaveBandwidthGeneratedPanelFieldsReachPrivateChild(t *testing.T) {
 	runGeneratedBandwidthChild(t, prepared, bindings, "", func(context.Context, string, int) error { return nil })
 }
 
-func TestSavedGeneratedInboundsAllowExplicitUnmeteredXrayAccounts(t *testing.T) {
+func TestSavedGeneratedInboundsUseAcknowledgedUnmeteredPolicy(t *testing.T) {
 	const limitedEmail = "peer"
 	const exemptEmail = "ordinary"
 	for _, mode := range []struct {
@@ -281,23 +292,13 @@ func TestSavedGeneratedInboundsAllowExplicitUnmeteredXrayAccounts(t *testing.T) 
 				if err := (&XraySettingService{}).SaveXraySetting(string(mustJSON(t, template))); err == nil || !strings.Contains(err.Error(), "canonical account binding") {
 					t.Fatalf("template %s validation got %v", inbound.Protocol, err)
 				}
-				_, _, err := service.AddInbound(inbound)
-				if !mode.allow {
-					if err == nil || !strings.Contains(err.Error(), "canonical account binding") {
-						t.Errorf("default %s save got %v", inbound.Protocol, err)
-					}
-					continue
-				}
-				if err != nil {
-					t.Fatalf("opt-in %s save: %v", inbound.Protocol, err)
+				if _, _, err := service.AddInbound(inbound); err != nil {
+					t.Fatalf("automatic %s save: %v", inbound.Protocol, err)
 				}
 				inbound.Remark = "updated"
 				if _, _, err := service.UpdateInbound(inbound); err != nil {
 					t.Fatalf("opt-in %s update: %v", inbound.Protocol, err)
 				}
-			}
-			if !mode.allow {
-				return
 			}
 			other := &model.Inbound{
 				Protocol: model.HTTP, Listen: "127.0.0.1", Enable: true, Port: httpPort,
@@ -310,7 +311,12 @@ func TestSavedGeneratedInboundsAllowExplicitUnmeteredXrayAccounts(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared, bindings, err := prepareBandwidthXrayConfig(panel.AllowsUnmeteredXrayAccounts(), generated, panel.AccountID)
+			_, pending, err := prepareBandwidthXrayConfigForRuntime(mode.allow, generated, panel.AccountID, panel.AutomaticAccountLookup())
+			if err != nil || len(pending) != 0 {
+				t.Fatalf("new credentials served before receiving the automatic policy: %v, %v", pending, err)
+			}
+			applyTestBandwidthXrayPolicy(t, panel, generated, map[string]string{limitedEmail: "shared-account", "wg-peer": "shared-account", exemptEmail: "", "ordinary-hy": ""})
+			prepared, bindings, err := prepareBandwidthXrayConfigWithPolicy(mode.allow, generated, panel.AccountID, panel.AutomaticAccountLookup())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -357,13 +363,7 @@ func setupBandwidthSaveNodeWithUnmeteredAccounts(t *testing.T, allowUnmetered bo
 		}
 	}
 	path := filepath.Join(dir, "node.json")
-	content := `{"node":{"id":"node","generation":"gen","authorityID":"root","tokenFile":"token","accounts":{
-		"peer":{"id":"shared-account","requestedBitsPerSecond":1000000},
-		"wg-peer":{"id":"shared-account","requestedBitsPerSecond":1000000}
-	}}}`
-	if allowUnmetered {
-		content = strings.Replace(content, `"accounts":`, `"allowUnmeteredXrayAccounts":true,"accounts":`, 1)
-	}
+	content := fmt.Sprintf(`{"node":{"id":"node","generation":"gen","authorityID":"root","tokenFile":"token","automaticPolicyFile":"policy.json","allowUnmeteredXrayAccounts":%t}}`, allowUnmetered)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -381,4 +381,53 @@ func setupBandwidthSaveNodeWithUnmeteredAccounts(t *testing.T, allowUnmetered bo
 		_ = panel.Close()
 	})
 	return panel
+}
+
+func applyTestBandwidthXrayPolicy(t *testing.T, panel *bandwidthruntime.PanelRuntime, config *xray.Config, ids map[string]string) {
+	t.Helper()
+	accounts := make(map[string]bandwidthexchange.PolicyAccount, len(ids))
+	for _, inbound := range config.InboundConfigs {
+		policy, err := bandwidthXrayPolicyCredentials(inbound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, credential := range policy.credentials {
+			id, include := ids[credential.Email]
+			if !include {
+				continue
+			}
+			account := accounts[credential.Email]
+			account.Email, account.ClientID = credential.Email, id
+			if id != "" {
+				account.RequestedBitsPerSecond = 1_000_000
+			}
+			account.Bindings = append(account.Bindings, bandwidthexchange.PolicyBinding{
+				Protocol: credential.Protocol, Fingerprint: bandwidthexchange.CredentialFingerprint(credential.Protocol, credential.Credential),
+			})
+			accounts[credential.Email] = account
+		}
+	}
+	if len(accounts) != len(ids) {
+		t.Fatalf("generated configuration has %d matching accounts, want %d", len(accounts), len(ids))
+	}
+	snapshot := bandwidthexchange.PolicySnapshot{NodeID: "node", Generation: "gen"}
+	for _, account := range accounts {
+		snapshot.Accounts = append(snapshot.Accounts, account)
+	}
+	slices.SortFunc(snapshot.Accounts, func(a, b bandwidthexchange.PolicyAccount) int { return strings.Compare(a.Email, b.Email) })
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "https://test.local"+bandwidthexchange.PolicyPath, strings.NewReader(string(data)))
+	request.Header.Set("Authorization", "Bearer "+strings.Repeat("ab", 32))
+	response := httptest.NewRecorder()
+	handler := panel.PolicyHandler(func(_ context.Context, install func() (bool, error)) (bandwidthruntime.XrayPolicyLiveAccounts, error) {
+		_, err := install()
+		return nil, err
+	})
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("automatic policy response = %d, %s", response.Code, response.Body.String())
+	}
 }

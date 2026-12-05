@@ -70,11 +70,9 @@ func (node bandwidthInboundNode) bandwidthNodeKey() string {
 type ClientBandwidthService struct{}
 
 type ClientBandwidthSettings struct {
-	Available                   bool     `json:"available"`
-	AccountNodeKeys             []string `json:"accountNodeKeys,omitempty"`
-	InheritedTotalBitsPerSecond int64    `json:"inheritedTotalBitsPerSecond,omitempty"`
-	LegacyCapNodes              []string `json:"legacyCapNodes,omitempty"`
-	Pending                     bool     `json:"pending,omitempty"`
+	Available       bool     `json:"available"`
+	AccountNodeKeys []string `json:"accountNodeKeys,omitempty"`
+	Pending         bool     `json:"pending,omitempty"`
 	bandwidthruntime.ClientBandwidthPolicy
 }
 
@@ -159,7 +157,6 @@ func readBandwidthInventoryAndProxyLinks(db *gorm.DB) ([]bandwidthruntime.Bandwi
 			clients.enable AS client_enabled,
 			clients.wg_public_key AS public_key, clients.wg_pre_shared_key AS pre_shared_key,
 			COALESCE(client_bandwidth.total_bits_per_second, 0) AS total_bits_per_second, client_bandwidth.node_bits_per_second,
-			COALESCE(client_bandwidth.explicit_total, FALSE) AS explicit_total,
 			inbounds.id AS inbound_id, inbounds.protocol,
 			CASE WHEN ROW_NUMBER() OVER (PARTITION BY inbounds.id ORDER BY clients.id) = 1
 				THEN inbounds.settings END AS inbound_settings,
@@ -395,9 +392,7 @@ func firstBandwidthCredential(candidates ...string) string {
 	return ""
 }
 
-// ReadClientBandwidth implements the authority policy reader. Starting the
-// query from clients makes a removed client distinguishable from a client
-// with no overrides, even when both have no matching policy row.
+// ReadClientBandwidth returns the saved bandwidth policy for a stable client ID.
 func (ClientBandwidthService) ReadClientBandwidth(ctx context.Context, clientID int) (bandwidthruntime.ClientBandwidthPolicy, error) {
 	return readClientBandwidth(database.GetDB().WithContext(ctx), clientID)
 }
@@ -406,7 +401,7 @@ func readClientBandwidth(db *gorm.DB, clientID int) (bandwidthruntime.ClientBand
 	var row model.ClientBandwidth
 	result := db.Table("clients").
 		Select(`clients.id AS client_id, COALESCE(client_bandwidth.total_bits_per_second, 0) AS total_bits_per_second,
-			client_bandwidth.node_bits_per_second, COALESCE(client_bandwidth.explicit_total, FALSE) AS explicit_total`).
+			client_bandwidth.node_bits_per_second`).
 		Joins("LEFT JOIN client_bandwidth ON client_bandwidth.client_id = clients.id").
 		Where("clients.id = ?", clientID).
 		Scan(&row)
@@ -423,19 +418,13 @@ func readClientBandwidth(db *gorm.DB, clientID int) (bandwidthruntime.ClientBand
 }
 
 func decodeStoredBandwidthPolicy(row model.ClientBandwidth) bandwidthruntime.ClientBandwidthPolicy {
-	policy := bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: row.TotalBitsPerSecond, NodeBitsPerSecond: row.NodeBitsPerSecond}
-	// Older writers leave the flag intact on conflict, including when they
-	// replace an unlimited row with a positive cap.
-	if row.TotalBitsPerSecond == 0 && row.ExplicitTotal {
-		policy.TotalMode = bandwidthruntime.BandwidthTotalUnlimited
-	}
-	return policy
+	return bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: row.TotalBitsPerSecond, NodeBitsPerSecond: row.NodeBitsPerSecond}
 }
 
 func encodeStoredBandwidthPolicy(clientID int, policy bandwidthruntime.ClientBandwidthPolicy) model.ClientBandwidth {
 	return model.ClientBandwidth{
 		ClientID: clientID, TotalBitsPerSecond: policy.TotalBitsPerSecond, NodeBitsPerSecond: policy.NodeBitsPerSecond,
-		ExplicitTotal: policy.Mode() == bandwidthruntime.BandwidthTotalUnlimited,
+		ExplicitTotal: policy.TotalBitsPerSecond == 0,
 	}
 }
 
@@ -457,13 +446,12 @@ func (ClientBandwidthService) Get(ctx context.Context, panel *bandwidthruntime.P
 }
 
 func clientBandwidthSettings(panel *bandwidthruntime.PanelRuntime, account bandwidthruntime.BandwidthAccount, associated map[string]struct{}) ClientBandwidthSettings {
-	inherited, legacy := panel.ClientBandwidthStartupLimits(account.ID)
 	available, pending := panel.ClientBandwidthPolicyStatus(account)
 	account.Policy.TotalMode = account.Policy.Mode()
 	return ClientBandwidthSettings{
-		Available:             available && (account.Policy.TotalMode != bandwidthruntime.BandwidthTotalUnlimited || len(legacy) == 0),
+		Available:             available,
 		ClientBandwidthPolicy: account.Policy, AccountNodeKeys: slices.Sorted(maps.Keys(associated)),
-		InheritedTotalBitsPerSecond: inherited, LegacyCapNodes: legacy, Pending: pending,
+		Pending: pending,
 	}
 }
 
@@ -495,6 +483,9 @@ func (ClientBandwidthService) Save(ctx context.Context, panel *bandwidthruntime.
 			}
 		}
 		previous := account.Policy
+		if policy.TotalBitsPerSecond == 0 && policy.TotalMode == "" && previous.TotalBitsPerSecond > 0 {
+			return errors.New("set totalMode to unlimited explicitly to remove the current total cap")
+		}
 		// A detached node may still serve until its next successful sync.
 		// Retain its historical override in the authority's policy.
 		for key := range associated {
@@ -538,7 +529,7 @@ func DecodeClientBandwidthPolicy(body io.Reader) (bandwidthruntime.ClientBandwid
 	}
 	if len(request.TotalMode) != 0 {
 		if err := jsonv2.Unmarshal(request.TotalMode, &policy.TotalMode); err != nil || policy.TotalMode == "" || !policy.ValidTotal() {
-			return bandwidthruntime.ClientBandwidthPolicy{}, errors.New("totalMode must be inherit or unlimited with a zero total, or limited with a positive total")
+			return bandwidthruntime.ClientBandwidthPolicy{}, errors.New("totalMode must be unlimited with a zero total, or limited with a positive total")
 		}
 	}
 	for key, rate := range request.NodeBitsPerSecond {

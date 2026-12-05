@@ -121,8 +121,6 @@
     "routing": "Маршрутизація",
     "outbounds": "Вихідні",
     "apiDocs": "Документація API",
-    "donate": "Підтримати",
-    "sponsors": "Спонсори",
     "hosts": "Хости",
     "docs": "Документація",
     "openMenu": "Відкрити меню",
@@ -856,19 +854,15 @@
         "total": "Total bandwidth cap",
         "totalHint": "Nodes share the total cap. Node caps still apply when there is no total cap.",
         "totalMode": "Режим загального обмеження",
-        "inheritTotal": "Успадкувати обмеження з налаштувань запуску",
-        "inheritRate": "Успадкувати {rate} Мбіт/с",
         "unlimited": "Без загального обмеження",
         "limited": "Задати загальне обмеження",
         "pending": "Налаштування збережено. Очікується підтвердження від вузлів з автоматичним керуванням.",
-        "legacyCaps": "На вузлах старого типу ({nodes}) досі діють обмеження з налаштувань запуску.",
         "positiveTotal": "Укажіть загальне обмеження пропускної здатності, більше за нуль.",
         "nodes": "Node bandwidth caps",
         "nodeExceedsTotal": "A node bandwidth cap cannot exceed the total bandwidth cap.",
-        "nodeHint": "Leave a node blank to inherit its default. Set it to 0 to remove its extra cap.",
+        "nodeHint": "Залиште поле вузла порожнім або введіть 0, щоб не встановлювати додатковий ліміт.",
         "nodeVia": "Node {id} via {name}",
         "noNodes": "No nodes are associated with the selected inbounds.",
-        "inherit": "Inherit",
         "local": "Local panel",
         "unavailable": "This client is outside the running bandwidth limiter. The policy can still be saved.",
         "loadError": "Could not load the bandwidth policy.",
@@ -2713,15 +2707,6 @@
         "badVlessRoute": "Введіть одне число від 0 до 65535"
       },
       "dragToReorder": "Перетягніть, щоб змінити порядок {name}"
-    },
-    "sponsors": {
-      "title": "Спонсори",
-      "intro": "Компанії, що підтримують розробку 3X-UI. Спонсорські посилання відкриваються в новій вкладці.",
-      "become": "Стати спонсором",
-      "tag": "Спонсор",
-      "visit": "Перейти",
-      "yourBrand": "Тут може бути ваш бренд",
-      "yourBrandText": "Покажіть свою компанію тисячам адміністраторів серверів, які щодня відкривають 3X-UI."
     }
   },
   "tgbot": {

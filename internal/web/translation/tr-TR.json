@@ -121,8 +121,6 @@
     "routing": "Yönlendirme",
     "outbounds": "Giden Bağlantılar",
     "apiDocs": "API Belgeleri",
-    "donate": "Bağış Yap",
-    "sponsors": "Sponsorlar",
     "hosts": "Host'lar",
     "docs": "Belgeler",
     "openMenu": "Menüyü aç",
@@ -856,19 +854,15 @@
         "total": "Total bandwidth cap",
         "totalHint": "Nodes share the total cap. Node caps still apply when there is no total cap.",
         "totalMode": "Toplam sınır modu",
-        "inheritTotal": "Başlangıç sınırını devral",
-        "inheritRate": "{rate} Mb/sn sınırını devral",
         "unlimited": "Toplam sınır yok",
         "limited": "Toplam sınır belirle",
         "pending": "Kaydedilen ilke, otomatik yönetilen düğümlerin onayını bekliyor.",
-        "legacyCaps": "Başlangıç sınırları eski düğümlerde ({nodes}) hâlâ geçerli.",
         "positiveTotal": "Sıfırdan büyük bir toplam bant genişliği sınırı girin.",
         "nodes": "Node bandwidth caps",
         "nodeExceedsTotal": "A node bandwidth cap cannot exceed the total bandwidth cap.",
-        "nodeHint": "Leave a node blank to inherit its default. Set it to 0 to remove its extra cap.",
+        "nodeHint": "Ek düğüm sınırı olmaması için alanı boş bırakın veya 0 girin.",
         "nodeVia": "Node {id} via {name}",
         "noNodes": "No nodes are associated with the selected inbounds.",
-        "inherit": "Inherit",
         "local": "Local panel",
         "unavailable": "This client is outside the running bandwidth limiter. The policy can still be saved.",
         "loadError": "Could not load the bandwidth policy.",
@@ -2713,15 +2707,6 @@
         "badVlessRoute": "0 ile 65535 arasında tek bir sayı girin"
       },
       "dragToReorder": "{name} öğesini yeniden sıralamak için sürükleyin"
-    },
-    "sponsors": {
-      "title": "Sponsorlar",
-      "intro": "3X-UI geliştirmesini destekleyen şirketler. Sponsor bağlantıları yeni sekmede açılır.",
-      "become": "Sponsor ol",
-      "tag": "Sponsor",
-      "visit": "Ziyaret et",
-      "yourBrand": "Markanız burada",
-      "yourBrandText": "Şirketinizi her gün 3X-UI açan binlerce sunucu yöneticisinin önüne çıkarın."
     }
   },
   "tgbot": {

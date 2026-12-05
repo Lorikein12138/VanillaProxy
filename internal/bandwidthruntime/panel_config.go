@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -14,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
@@ -35,18 +36,13 @@ type panelFile struct {
 }
 
 type panelNodeFile struct {
-	ID                         string                      `json:"id"`
-	Generation                 string                      `json:"generation"`
-	AuthorityID                string                      `json:"authorityID"`
-	TokenFile                  string                      `json:"tokenFile"`
-	Accounts                   map[string]panelAccountFile `json:"accounts"`
-	AllowUnmeteredXrayAccounts bool                        `json:"allowUnmeteredXrayAccounts"`
-	AutomaticPolicyFile        string                      `json:"automaticPolicyFile"`
-}
-
-type panelAccountFile struct {
-	ID                     string `json:"id"`
-	RequestedBitsPerSecond int64  `json:"requestedBitsPerSecond"`
+	ID                         string                    `json:"id"`
+	Generation                 string                    `json:"generation"`
+	AuthorityID                string                    `json:"authorityID"`
+	TokenFile                  string                    `json:"tokenFile"`
+	Accounts                   map[string]jsontext.Value `json:"accounts"`
+	AllowUnmeteredXrayAccounts bool                      `json:"allowUnmeteredXrayAccounts"`
+	AutomaticPolicyFile        string                    `json:"automaticPolicyFile"`
 }
 
 type panelAuthorityFile struct {
@@ -55,35 +51,21 @@ type panelAuthorityFile struct {
 }
 
 type panelPeerFile struct {
-	ID              string                     `json:"id"`
-	Generation      string                     `json:"generation"`
-	URL             string                     `json:"url"`
-	TokenFile       string                     `json:"tokenFile"`
-	Clients         map[string]panelLimitsFile `json:"clients"`
-	PanelNodeKey    string                     `json:"panelNodeKey"`
-	AutomaticPolicy bool                       `json:"automaticPolicy"`
-}
-
-type panelLimitsFile struct {
-	TotalBitsPerSecond int64 `json:"totalBitsPerSecond"`
-	NodeBitsPerSecond  int64 `json:"nodeBitsPerSecond"`
-}
-
-type panelPeerLimits struct {
-	generation      string
-	clients         map[string]bandwidthlease.Limits
-	panelNodeKey    string
-	automaticPolicy bool
+	ID              string                    `json:"id"`
+	Generation      string                    `json:"generation"`
+	URL             string                    `json:"url"`
+	TokenFile       string                    `json:"tokenFile"`
+	Clients         map[string]jsontext.Value `json:"clients"`
+	PanelNodeKey    string                    `json:"panelNodeKey"`
+	AutomaticPolicy bool                      `json:"automaticPolicy"`
 }
 
 // PanelConfig holds the validated startup settings for the configured roles.
 type PanelConfig struct {
 	allowUnmeteredXrayAccounts bool
 	node                       *NodeConfig
-	accounts                   map[string]string
 	targets                    []bandwidthexchange.Target
-	limits                     map[string]panelPeerLimits
-	panelClients               map[string]int
+	peerGenerations            map[string]string
 	panelCanonicalIDs          map[int]string
 	panelPeers                 map[string]string
 }
@@ -133,92 +115,55 @@ func LoadPanelConfig(path string) (*PanelConfig, error) {
 }
 
 func (cfg *PanelConfig) loadNode(dir *os.Root, spec *panelNodeFile) error {
-	if !bandwidthexchange.ValidIdentity(spec.ID) || !bandwidthexchange.ValidIdentity(spec.Generation) ||
-		!bandwidthexchange.ValidIdentity(spec.AuthorityID) || (len(spec.Accounts) == 0 && spec.AutomaticPolicyFile == "") ||
-		len(spec.Accounts) > bandwidthexchange.MaxClients {
-		return errors.New("invalid bandwidth panel node configuration")
+	if len(spec.Accounts) != 0 {
+		return errors.New("bandwidth node.accounts contains static accounts; verify their database policies and automatic enrollment before clearing it")
 	}
-	accounts := make(map[string]string, len(spec.Accounts))
-	rates := make(map[string]int64, len(spec.Accounts))
-	for email, account := range spec.Accounts {
-		if email == "" || strings.IndexFunc(email, invalidPanelEmailChar) >= 0 ||
-			!bandwidthexchange.ValidIdentity(account.ID) || account.RequestedBitsPerSecond <= 0 {
-			return errors.New("invalid bandwidth panel node account")
-		}
-		if rate, exists := rates[account.ID]; exists && rate != account.RequestedBitsPerSecond {
-			return errors.New("inconsistent requested bandwidth rate for a canonical account")
-		}
-		accounts[email] = account.ID
-		rates[account.ID] = account.RequestedBitsPerSecond
+	if spec.AutomaticPolicyFile == "" {
+		return errors.New("bandwidth node requires automaticPolicyFile; migrate static accounts to automatic policy before starting")
+	}
+	if !bandwidthexchange.ValidIdentity(spec.ID) || !bandwidthexchange.ValidIdentity(spec.Generation) ||
+		!bandwidthexchange.ValidIdentity(spec.AuthorityID) {
+		return errors.New("invalid bandwidth panel node configuration")
 	}
 	token, err := loadPanelToken(dir, spec.TokenFile)
 	if err != nil {
 		return err
 	}
+	file, err := configureNodePolicyFile(dir, spec.AutomaticPolicyFile)
+	if err != nil {
+		return err
+	}
 	cfg.node = &NodeConfig{
-		NodeID: spec.ID, Generation: spec.Generation, ClientRates: rates,
-		Authorize: panelBearerAuth(spec.AuthorityID, token),
+		NodeID: spec.ID, Generation: spec.Generation,
+		Authorize: panelBearerAuth(spec.AuthorityID, token), automaticPolicy: file,
 	}
-	if spec.AutomaticPolicyFile != "" {
-		file, err := configureNodePolicyFile(dir, spec.AutomaticPolicyFile)
-		if err != nil {
-			return err
-		}
-		cfg.node.automaticPolicy = file
-	}
-	cfg.accounts = accounts
 	cfg.allowUnmeteredXrayAccounts = spec.AllowUnmeteredXrayAccounts
 	return nil
-}
-
-func invalidPanelEmailChar(r rune) bool {
-	return r == '/' || r == '\\' || unicode.IsControl(r) || unicode.IsSpace(r)
 }
 
 func (cfg *PanelConfig) loadAuthority(dir *os.Root, spec *panelAuthorityFile) error {
 	if len(spec.Nodes) == 0 {
 		return errors.New("bandwidth panel authority requires configured nodes")
 	}
-	totals := make(map[string]int64)
 	cfg.targets = make([]bandwidthexchange.Target, 0, len(spec.Nodes))
-	cfg.limits = make(map[string]panelPeerLimits, len(spec.Nodes))
+	cfg.peerGenerations = make(map[string]string, len(spec.Nodes))
 	cfg.panelPeers = make(map[string]string, len(spec.Nodes))
-	for _, peer := range spec.Nodes {
+	for index, peer := range spec.Nodes {
+		if len(peer.Clients) != 0 {
+			return fmt.Errorf("bandwidth authority.nodes[%d].clients contains static limits; migrate effective limits to the database before clearing it", index)
+		}
+		if !peer.AutomaticPolicy {
+			return fmt.Errorf("bandwidth authority.nodes[%d] requires automaticPolicy: true; migrate static accounts before starting", index)
+		}
 		target := bandwidthexchange.Target{URL: peer.URL, NodeID: peer.ID, Generation: peer.Generation}
 		if err := target.Validate(); err != nil {
 			return err
 		}
-		if _, found := cfg.limits[peer.ID]; found {
+		if _, found := cfg.peerGenerations[peer.ID]; found {
 			return errors.New("duplicate bandwidth panel authority node")
 		}
 		if err := cfg.registerPanelPeer(peer); err != nil {
 			return err
-		}
-		if peer.AutomaticPolicy {
-			if peer.PanelNodeKey != "local" && !strings.HasPrefix(peer.PanelNodeKey, "node:") &&
-				!strings.HasPrefix(peer.PanelNodeKey, "guid:") {
-				return errors.New("automatic bandwidth policy requires a direct physical panel node key")
-			}
-			if peer.PanelNodeKey == "local" && cfg.node.automaticPolicy == nil {
-				return errors.New("local automatic bandwidth policy requires automaticPolicyFile")
-			}
-		}
-		if (len(peer.Clients) == 0 && !peer.AutomaticPolicy) || len(peer.Clients) > bandwidthexchange.MaxClients {
-			return errors.New("invalid bandwidth panel authority client list")
-		}
-		limits := make(map[string]bandwidthlease.Limits, len(peer.Clients))
-		target.ClientIDs = make(map[string]struct{}, len(peer.Clients))
-		for id, client := range peer.Clients {
-			if !bandwidthexchange.ValidIdentity(id) || client.TotalBitsPerSecond <= 0 ||
-				client.NodeBitsPerSecond < 0 || client.NodeBitsPerSecond > client.TotalBitsPerSecond {
-				return errors.New("invalid bandwidth panel authority client limits")
-			}
-			if total, exists := totals[id]; exists && total != client.TotalBitsPerSecond {
-				return errors.New("inconsistent total bandwidth rate for a canonical account")
-			}
-			totals[id] = client.TotalBitsPerSecond
-			limits[id] = bandwidthlease.Limits(client)
-			target.ClientIDs[id] = struct{}{}
 		}
 		token, err := loadPanelToken(dir, peer.TokenFile)
 		if err != nil {
@@ -226,16 +171,14 @@ func (cfg *PanelConfig) loadAuthority(dir *os.Root, spec *panelAuthorityFile) er
 		}
 		target.Authorization = bearerPrefix + string(token[:])
 		cfg.targets = append(cfg.targets, target)
-		cfg.limits[peer.ID] = panelPeerLimits{generation: peer.Generation, clients: limits, panelNodeKey: peer.PanelNodeKey, automaticPolicy: peer.AutomaticPolicy}
+		cfg.peerGenerations[peer.ID] = peer.Generation
 	}
-	cfg.panelClients = make(map[string]int, len(spec.PanelClients))
 	cfg.panelCanonicalIDs = make(map[int]string, len(spec.PanelClients))
 	for canonicalID, recordID := range spec.PanelClients {
-		_, eligible := totals[canonicalID]
-		if _, duplicate := cfg.panelCanonicalIDs[recordID]; recordID <= 0 || !eligible || duplicate {
+		if _, duplicate := cfg.panelCanonicalIDs[recordID]; recordID <= 0 || !bandwidthexchange.ValidIdentity(canonicalID) || duplicate ||
+			(strings.HasPrefix(canonicalID, bandwidthDatabaseIDPrefix) && canonicalID != bandwidthDatabaseID(recordID)) {
 			return errors.New("invalid bandwidth panel authority client binding")
 		}
-		cfg.panelClients[canonicalID] = recordID
 		cfg.panelCanonicalIDs[recordID] = canonicalID
 	}
 	return nil
@@ -305,8 +248,6 @@ func panelBearerAuth(authorityID string, token [panelTokenLength]byte) bandwidth
 type PanelRuntime struct {
 	allowUnmeteredXrayAccounts bool
 	node                       *Node
-	accounts                   map[string]string
-	policyConfig               *PanelConfig
 	automaticPolicy            *automaticAuthority
 	transport                  *http.Transport
 	cancel                     context.CancelFunc
@@ -320,19 +261,15 @@ func StartPanelRuntime(cfg *PanelConfig) (*PanelRuntime, error) {
 	return StartPanelRuntimeWithPolicy(cfg, nil)
 }
 
-// StartPanelRuntimeWithPolicy connects database-backed limits to the same
-// authority used for static limits.
-func StartPanelRuntimeWithPolicy(cfg *PanelConfig, reader PolicyReader) (*PanelRuntime, error) {
+// StartPanelRuntimeWithPolicy connects the automatic authority to its client inventory.
+func StartPanelRuntimeWithPolicy(cfg *PanelConfig, reader BandwidthInventoryReader) (*PanelRuntime, error) {
 	if cfg == nil {
 		return nil, nil
 	}
 	if cfg.node == nil && len(cfg.targets) == 0 {
 		return nil, errors.New("bandwidth panel requires a configured role")
 	}
-	panel := &PanelRuntime{accounts: cfg.accounts, allowUnmeteredXrayAccounts: cfg.allowUnmeteredXrayAccounts}
-	if reader != nil {
-		panel.policyConfig = cfg
-	}
+	panel := &PanelRuntime{allowUnmeteredXrayAccounts: cfg.allowUnmeteredXrayAccounts}
 	var poller *Poller
 	if len(cfg.targets) != 0 {
 		// A dedicated transport uses system certificate roots and verifies the
@@ -347,24 +284,9 @@ func StartPanelRuntimeWithPolicy(cfg *PanelConfig, reader PolicyReader) (*PanelR
 		panel.automaticPolicy = automatic
 		targets := make([]RootTarget, 0, len(cfg.targets))
 		for _, target := range cfg.targets {
-			peer := RootTarget{Target: target, Client: client}
-			if automatic != nil && automatic.manages(target.NodeID) {
-				peer.Prepare = automatic.prepare
-			}
-			targets = append(targets, peer)
+			targets = append(targets, RootTarget{Target: target, Client: client, Prepare: automatic.prepare})
 		}
-		poller, err = NewPoller(bandwidthlease.NewAuthority(nil), targets,
-			func(ctx context.Context, nodeID, generation, clientID string) (bandwidthlease.Limits, bool) {
-				if automatic != nil {
-					if automatic.manages(nodeID) {
-						return automatic.resolveLimits(ctx, nodeID, generation, clientID)
-					}
-					if !automatic.readyForLegacy(clientID) {
-						return bandwidthlease.Limits{}, false
-					}
-				}
-				return cfg.resolveLimits(ctx, nodeID, generation, clientID, reader)
-			})
+		poller, err = NewPoller(bandwidthlease.NewAuthority(nil), targets, automatic.resolveLimits)
 		if err != nil {
 			return nil, errors.New("cannot configure bandwidth panel authority")
 		}
@@ -405,13 +327,10 @@ func (panel *PanelRuntime) ExchangeHandler() http.Handler {
 	return nil
 }
 
-// AccountID resolves an exact local email to its configured canonical ID.
-func (panel *PanelRuntime) AccountID(email string) (string, bool) {
-	if panel == nil {
-		return "", false
-	}
-	id, configured := panel.accounts[email]
-	return id, configured
+// AccountID is the fallback for data-plane paths that require a static binding.
+// Panel configuration uses automatic policy, so these paths have no binding.
+func (panel *PanelRuntime) AccountID(string) (string, bool) {
+	return "", false
 }
 
 // AllowsUnmeteredXrayAccounts reports the node's opt-in for generated Xray inbounds.

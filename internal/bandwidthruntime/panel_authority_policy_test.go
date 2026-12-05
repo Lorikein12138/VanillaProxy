@@ -10,9 +10,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
-	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
 )
 
 const (
@@ -29,17 +29,10 @@ func (reader *testBandwidthInventory) ReadBandwidthInventory(context.Context) ([
 	return reader.rows, reader.err
 }
 
-func (reader *testBandwidthInventory) ReadClientBandwidth(context.Context, int) (ClientBandwidthPolicy, error) {
-	return ClientBandwidthPolicy{}, errors.New("automatic authority should use the inventory")
-}
-
 func automaticTestPanel(url string) *PanelConfig {
 	return &PanelConfig{
-		panelPeers: map[string]string{firstBandwidthKey: nodeA, secondBandwidthKey: nodeB},
-		limits: map[string]panelPeerLimits{
-			nodeA: {generation: testGeneration, panelNodeKey: firstBandwidthKey, automaticPolicy: true},
-			nodeB: {generation: testGeneration, panelNodeKey: secondBandwidthKey, automaticPolicy: true},
-		},
+		panelPeers:      map[string]string{firstBandwidthKey: nodeA, secondBandwidthKey: nodeB},
+		peerGenerations: map[string]string{nodeA: testGeneration, nodeB: testGeneration},
 		targets: []bandwidthexchange.Target{
 			{URL: url + "/a/exchange", NodeID: nodeA, Generation: testGeneration, Authorization: "Bearer private-test-token"},
 			{URL: url + "/b/exchange", NodeID: nodeB, Generation: testGeneration, Authorization: "Bearer private-test-token"},
@@ -161,10 +154,7 @@ func TestAutomaticAuthorityRequiresConfirmedSharedPolicy(t *testing.T) {
 	}
 	reader.rows[0].Policy.TotalBitsPerSecond = 100 * mbps
 	row = reader.rows[0]
-	canonical, err := auto.canonicalID(row)
-	if err != nil {
-		t.Fatal(err)
-	}
+	canonical := auto.canonicalID(row.ID)
 	prepare(0, true, 1)
 	responseB.Store(1)
 	prepare(1, false, 0)
@@ -205,17 +195,35 @@ func TestAutomaticAuthorityRequiresConfirmedSharedPolicy(t *testing.T) {
 	if _, ok := auto.resolveLimits(ctx, nodeA, testGeneration, canonical); ok {
 		t.Fatal("a detached peer with stale membership permitted a shared grant")
 	}
+	if panel.BandwidthPeerConfirmedRemoval(secondBandwidthKey, row.ID, row.Email) {
+		t.Fatal("stale membership was treated as a confirmed removal")
+	}
 	prepare(1, true, 0)
 	if _, ok := auto.resolveLimits(ctx, nodeA, testGeneration, canonical); !ok {
 		t.Fatal("removing the detached membership did not resume shared grants")
+	}
+	if !panel.BandwidthPeerConfirmedRemoval(secondBandwidthKey, row.ID, row.Email) {
+		t.Fatal("full fresh acknowledgement did not confirm removal")
+	}
+	ack := auto.ack[nodeB]
+	ack.degraded = true
+	auto.ack[nodeB] = ack
+	if panel.BandwidthPeerConfirmedRemoval(secondBandwidthKey, row.ID, row.Email) {
+		t.Fatal("degraded acknowledgement concealed a possible attachment")
+	}
+	ack.degraded = false
+	ack.appliedAt = time.Time{}
+	auto.ack[nodeB] = ack
+	if panel.BandwidthPeerConfirmedRemoval(secondBandwidthKey, row.ID, row.Email) {
+		t.Fatal("expired acknowledgement was treated as fresh")
 	}
 	// Delete the client and recreate its email on the other node. An
 	// unconfirmed old same-email membership must still block new grants.
 	reader.rows[0].ID++
 	reader.rows[0].Attachments = map[string]BandwidthAttachment{secondBandwidthKey: testBandwidthAttachment("hysteria", hysteriaCredential)}
-	replacementID, err := auto.canonicalID(reader.rows[0])
-	if err != nil || replacementID == canonical {
-		t.Fatalf("recreated account identity = %q, %v", replacementID, err)
+	replacementID := auto.canonicalID(reader.rows[0].ID)
+	if replacementID == canonical {
+		t.Fatalf("recreated account identity = %q", replacementID)
 	}
 	prepare(1, true, 1)
 	if _, ok := auto.resolveLimits(ctx, nodeB, testGeneration, replacementID); ok {
@@ -233,30 +241,27 @@ func TestAutomaticAuthorityRequiresConfirmedSharedPolicy(t *testing.T) {
 	}
 }
 
-func TestAutomaticAuthorityLegacyFallbackAndNodeOnlyPolicy(t *testing.T) {
+func TestAutomaticAuthorityAliasAndNodeOnlyPolicy(t *testing.T) {
 	cfg := automaticTestPanel("https://example.test")
-	peer := cfg.limits[nodeA]
-	peer.clients = map[string]bandwidthlease.Limits{sharedClient: {TotalBitsPerSecond: 100 * mbps, NodeBitsPerSecond: 10 * mbps}}
-	cfg.limits[nodeA] = peer
 	cfg.panelCanonicalIDs = map[int]string{21: sharedClient}
 	auto, err := startAutomaticAuthority(cfg, &testBandwidthInventory{}, &http.Client{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	attachment := testBandwidthAttachment("vless", bandwidthexchange.CredentialFingerprint("vless", "legacy-test-credential"))
-	legacy := BandwidthAccount{
+	aliased := BandwidthAccount{
 		ID: 21, Email: "old@example.test",
 		Attachments: map[string]BandwidthAttachment{firstBandwidthKey: attachment, secondBandwidthKey: attachment},
-		Policy:      ClientBandwidthPolicy{NodeBitsPerSecond: map[string]int64{firstBandwidthKey: 0}},
+		Policy:      ClientBandwidthPolicy{TotalBitsPerSecond: 100 * mbps, NodeBitsPerSecond: map[string]int64{firstBandwidthKey: 0}},
 	}
-	plan, err := auto.enrollment(legacy)
+	plan, err := auto.enrollment(aliased)
 	if err != nil || plan.peers[nodeA].account.ClientID != sharedClient || plan.peers[nodeA].limits.NodeBitsPerSecond != 0 ||
 		plan.peers[nodeB].limits.TotalBitsPerSecond != 100*mbps {
-		t.Fatalf("legacy fallback lost the canonical ID, total or explicit node override: %+v, %v", plan, err)
+		t.Fatalf("persisted policy lost the alias, total or explicit node override: %+v, %v", plan, err)
 	}
-	current := legacy
+	current := aliased
 	current.ID, current.Email = 22, "new@example.test"
-	current.Policy.NodeBitsPerSecond = map[string]int64{secondBandwidthKey: MaxPanelBitsPerSecond}
+	current.Policy = ClientBandwidthPolicy{NodeBitsPerSecond: map[string]int64{secondBandwidthKey: MaxPanelBitsPerSecond}}
 	plan, err = auto.enrollment(current)
 	if err != nil || plan.peers[nodeA].account.ClientID != "" || plan.peers[nodeB].account.ClientID == "" ||
 		plan.peers[nodeB].limits.TotalBitsPerSecond != math.MaxInt64 || plan.peers[nodeB].account.RequestedBitsPerSecond != MaxPanelBitsPerSecond {

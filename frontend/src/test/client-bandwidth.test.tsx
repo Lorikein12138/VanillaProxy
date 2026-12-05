@@ -101,7 +101,11 @@ describe('client bandwidth policy', () => {
     expect(save).toHaveBeenCalledWith(
       expect.objectContaining({
         inboundIds: [1, 2],
-        bandwidth: { totalBitsPerSecond: 8_000_000, nodeBitsPerSecond: { 'node:10': 3_000_000 } },
+        bandwidth: {
+          totalMode: 'limited',
+          totalBitsPerSecond: 8_000_000,
+          nodeBitsPerSecond: { 'node:10': 3_000_000 },
+        },
       }),
       expect.objectContaining({ email: client.email, isEdit: false }),
     );
@@ -109,7 +113,7 @@ describe('client bandwidth policy', () => {
     expect(post.mock.calls.some(([path]) => path.endsWith('/bandwidth'))).toBe(false);
   });
 
-  it('sends an explicit default when a retry clears the initial cap', async () => {
+  it('sends explicit unlimited when a retry clears the initial cap', async () => {
     const { save, close } = renderCreate();
     save.mockResolvedValue({ success: false });
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
@@ -119,10 +123,11 @@ describe('client bandwidth policy', () => {
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0][0]).toHaveProperty('bandwidth.totalBitsPerSecond', 100_000_000);
     expect(close).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('radio', { name: 'Inherit startup limit' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'No total cap' }));
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
     expect(save.mock.calls[1][0]).toHaveProperty('bandwidth', {
+      totalMode: 'unlimited',
       totalBitsPerSecond: 0,
       nodeBitsPerSecond: {},
     });
@@ -136,39 +141,18 @@ describe('client bandwidth policy', () => {
     expect(save.mock.calls[0][0]).not.toHaveProperty('bandwidth');
   });
 
-  it('submits explicit unlimited mode on client creation', async () => {
-    const { save, close } = renderCreate();
-    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    fireEvent.click(screen.getByRole('radio', { name: 'No total cap' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
-    expect(save.mock.calls[0][0]).toHaveProperty('bandwidth', {
-      totalMode: 'unlimited',
-      totalBitsPerSecond: 0,
-      nodeBitsPerSecond: {},
-    });
-  });
-
-  it('shows the inherited rate and submits a change from inherited zero to explicit zero', async () => {
-    const inherited = {
-      ...policy,
-      totalMode: 'inherit',
-      inheritedTotalBitsPerSecond: 100_000_000,
-      legacyCapNodes: ['node:20'],
-    };
+  it('removes a positive total explicitly while preserving the attached node cap', async () => {
+    const capped = { ...policy, totalMode: 'limited', totalBitsPerSecond: 100_000_000 };
     vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
-      path === bandwidthPath(client.email) ? new Msg(true, '', inherited) : new Msg(false),
+      path === bandwidthPath(client.email) ? new Msg(true, '', capped) : new Msg(false),
     );
     const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
     const { save, close } = renderEdit();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    const inherit = await screen.findByRole<HTMLInputElement>('radio', {
-      name: 'Inherit 100 Mbps',
-    });
-    expect(inherit.checked).toBe(true);
+    const limited = await screen.findByRole<HTMLInputElement>('radio', { name: 'Set a total cap' });
+    expect(limited.checked).toBe(true);
     fireEvent.click(screen.getByRole('radio', { name: 'No total cap' }));
-    expect(screen.getByText(/Startup limits still apply .*Reattached node/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(close).toHaveBeenCalledWith(false));
@@ -221,13 +205,13 @@ describe('client bandwidth policy', () => {
     await waitFor(() => expect(close).toHaveBeenCalledWith(false));
     expect(post).toHaveBeenCalledWith(
       bandwidthPath(client.email),
-      { totalBitsPerSecond: 0, nodeBitsPerSecond: { local: 2_000_000 } },
+      { totalMode: 'unlimited', totalBitsPerSecond: 0, nodeBitsPerSecond: { local: 2_000_000 } },
       expect.anything(),
     );
     expect(save).not.toHaveBeenCalled();
   });
 
-  it('uses the physical node key and preserves the difference between an explicit zero and inheritance', async () => {
+  it('uses the physical node key and preserves the submitted zero and an omitted node rate', async () => {
     const get = vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) => {
       if (path === bandwidthPath(client.email)) return new Msg(true, '', policy);
       return new Msg(false);
@@ -254,7 +238,11 @@ describe('client bandwidth policy', () => {
     await waitFor(() => expect(close).toHaveBeenCalledWith(false));
     expect(post).toHaveBeenCalledWith(
       bandwidthPath(client.email),
-      { totalBitsPerSecond: 12_345_678, nodeBitsPerSecond: { 'guid:second': 0 } },
+      {
+        totalMode: 'limited',
+        totalBitsPerSecond: 12_345_678,
+        nodeBitsPerSecond: { 'guid:second': 0 },
+      },
       expect.anything(),
     );
     expect(save).not.toHaveBeenCalled();
@@ -376,7 +364,7 @@ describe('client bandwidth policy', () => {
     expect(save.mock.calls[0][1].detach).toEqual([1, 2, 3, 4, 5, 8]);
     expect(post).toHaveBeenCalledWith(
       bandwidthPath(client.email),
-      { totalBitsPerSecond: 3_000_000, nodeBitsPerSecond: {} },
+      { totalMode: 'limited', totalBitsPerSecond: 3_000_000, nodeBitsPerSecond: {} },
       expect.anything(),
     );
   });
@@ -411,7 +399,11 @@ describe('client bandwidth policy', () => {
     expect(save.mock.calls[0][1].attach).toEqual([6, 7]);
     expect(post).toHaveBeenCalledWith(
       bandwidthPath(client.email),
-      { totalBitsPerSecond: 5_000_000, nodeBitsPerSecond: policy.nodeBitsPerSecond },
+      {
+        totalMode: 'limited',
+        totalBitsPerSecond: 5_000_000,
+        nodeBitsPerSecond: policy.nodeBitsPerSecond,
+      },
       expect.anything(),
     );
     const policyCall = post.mock.calls.findIndex(([path]) => path === bandwidthPath(client.email));

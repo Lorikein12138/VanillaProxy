@@ -121,8 +121,6 @@
     "routing": "路由",
     "outbounds": "出站",
     "apiDocs": "API 文件",
-    "donate": "捐贈",
-    "sponsors": "贊助商",
     "hosts": "主機",
     "docs": "文件",
     "openMenu": "開啟選單",
@@ -856,19 +854,15 @@
         "total": "Total bandwidth cap",
         "totalHint": "總頻寬上限由所有節點共用。不限制總頻寬時仍保留各節點的個別上限。",
         "totalMode": "總限速模式",
-        "inheritTotal": "繼承啟動上限",
-        "inheritRate": "繼承 {rate} Mbps",
         "unlimited": "不限制總頻寬",
         "limited": "設定總頻寬上限",
         "pending": "限速策略已儲存，等待自動節點確認。",
-        "legacyCaps": "舊節點仍使用啟動上限（{nodes}）。",
         "positiveTotal": "請輸入大於零的總頻寬上限。",
         "nodes": "Node bandwidth caps",
         "nodeExceedsTotal": "A node bandwidth cap cannot exceed the total bandwidth cap.",
-        "nodeHint": "Leave a node blank to inherit its default. Set it to 0 to remove its extra cap.",
+        "nodeHint": "留空或設為 0 時，該節點不受額外上限約束。",
         "nodeVia": "Node {id} via {name}",
         "noNodes": "No nodes are associated with the selected inbounds.",
-        "inherit": "Inherit",
         "local": "Local panel",
         "unavailable": "This client is outside the running bandwidth limiter. The policy can still be saved.",
         "loadError": "Could not load the bandwidth policy.",
@@ -2713,15 +2707,6 @@
         "badVlessRoute": "請輸入 0 到 65535 之間的單一數字"
       },
       "dragToReorder": "拖曳以重新排列 {name}"
-    },
-    "sponsors": {
-      "title": "贊助商",
-      "intro": "支持 3X-UI 開發的公司。贊助連結將在新分頁中開啟。",
-      "become": "成為贊助商",
-      "tag": "贊助",
-      "visit": "造訪",
-      "yourBrand": "您的品牌展示位",
-      "yourBrandText": "讓每天打開 3X-UI 的數千名伺服器管理員看到您的公司。"
     }
   },
   "tgbot": {

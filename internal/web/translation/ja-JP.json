@@ -121,8 +121,6 @@
     "routing": "ルーティング",
     "outbounds": "アウトバウンド",
     "apiDocs": "API ドキュメント",
-    "donate": "寄付",
-    "sponsors": "スポンサー",
     "hosts": "ホスト",
     "docs": "ドキュメント",
     "openMenu": "メニューを開く",
@@ -856,19 +854,15 @@
         "total": "Total bandwidth cap",
         "totalHint": "Nodes share the total cap. Node caps still apply when there is no total cap.",
         "totalMode": "総帯域幅の上限モード",
-        "inheritTotal": "起動時の上限を継承",
-        "inheritRate": "{rate} Mbps を継承",
         "unlimited": "総帯域幅の上限なし",
         "limited": "総帯域幅の上限を設定",
         "pending": "保存済みのポリシーは自動管理ノードの確認待ちです。",
-        "legacyCaps": "従来のノード（{nodes}）には起動時の上限が引き続き適用されます。",
         "positiveTotal": "0 より大きい総帯域幅の上限を入力してください。",
         "nodes": "Node bandwidth caps",
         "nodeExceedsTotal": "A node bandwidth cap cannot exceed the total bandwidth cap.",
-        "nodeHint": "Leave a node blank to inherit its default. Set it to 0 to remove its extra cap.",
+        "nodeHint": "ノードに追加の上限を設けない場合は、空欄にするか 0 を入力してください。",
         "nodeVia": "Node {id} via {name}",
         "noNodes": "No nodes are associated with the selected inbounds.",
-        "inherit": "Inherit",
         "local": "Local panel",
         "unavailable": "This client is outside the running bandwidth limiter. The policy can still be saved.",
         "loadError": "Could not load the bandwidth policy.",
@@ -2713,15 +2707,6 @@
         "badVlessRoute": "0〜65535 の単一の数値を入力してください"
       },
       "dragToReorder": "ドラッグして {name} を並べ替え"
-    },
-    "sponsors": {
-      "title": "スポンサー",
-      "intro": "3X-UI の開発を支援している企業です。スポンサーリンクは新しいタブで開きます。",
-      "become": "スポンサーになる",
-      "tag": "スポンサー",
-      "visit": "訪問",
-      "yourBrand": "ここにあなたのブランドを",
-      "yourBrandText": "毎日 3X-UI を開く何千人ものサーバー管理者に御社をアピールできます。"
     }
   },
   "tgbot": {

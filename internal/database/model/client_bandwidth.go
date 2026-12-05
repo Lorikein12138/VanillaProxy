@@ -9,3 +9,12 @@ type ClientBandwidth struct {
 }
 
 func (ClientBandwidth) TableName() string { return "client_bandwidth" }
+
+// RemovedBandwidthNode tracks physical identity from node creation through
+// removal. Continuous is cleared permanently if that history is ambiguous.
+type RemovedBandwidthNode struct {
+	NodeID     int    `gorm:"primaryKey;autoIncrement:false"`
+	GUID       string `gorm:"column:guid;not null;index"`
+	Continuous bool   `gorm:"not null;default:false"`
+	Retired    bool   `gorm:"not null;default:false"`
+}

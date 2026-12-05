@@ -82,6 +82,7 @@ func (a *ClientController) initRouter(g *gin.RouterGroup) {
 	g.POST("/:email/externalLinks", a.setExternalLinks)
 	g.GET("/:email/bandwidth", a.getBandwidth)
 	g.POST("/:email/bandwidth", a.setBandwidth)
+	g.POST("/:email/bandwidth/prune-node", a.pruneBandwidthNode)
 	g.GET("/wireguardDevices", a.wireguardDevices)
 	g.POST("/wireguardDevices", a.addWireguardDevice)
 	g.PUT("/wireguardDevices/limit", a.setWireguardDeviceLimit)

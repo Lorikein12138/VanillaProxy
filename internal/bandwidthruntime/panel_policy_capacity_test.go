@@ -33,7 +33,6 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 	const legacyID = "legacy-account"
 	node, err := StartNode(NodeConfig{
 		NodeID: nodeA, Generation: testGeneration, Authorize: authorizeTestRoot,
-		ClientRates:     map[string]int64{legacyID: 96_000},
 		automaticPolicy: &nodePolicyFile{directory: t.TempDir(), name: "policy.json"},
 	})
 	if err != nil {
@@ -93,12 +92,7 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 	cfg := automaticTestPanel(server.URL)
 	cfg.targets = cfg.targets[:1]
 	cfg.targets[0].Authorization = "Bearer test-root"
-	cfg.targets[0].ClientIDs = map[string]struct{}{legacyID: {}}
 	cfg.panelCanonicalIDs = map[int]string{2: legacyID}
-	cfg.panelClients = map[string]int{legacyID: 2}
-	limits := cfg.limits[nodeA]
-	limits.clients = map[string]bandwidthlease.Limits{legacyID: {TotalBitsPerSecond: 96_000}}
-	cfg.limits[nodeA] = limits
 	reader := &testBandwidthInventory{rows: []BandwidthAccount{capacityTestAccount(1, 96_000), capacityTestAccount(2, 96_000)}}
 	auto, err := startAutomaticAuthority(cfg, reader, server.Client())
 	if err != nil {
@@ -146,7 +140,7 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 		t.Fatal("downgraded account retained old policy")
 	}
 	if _, eligible := auto.resolveLimits(ctx, nodeA, testGeneration, legacyID); eligible {
-		t.Fatal("downgraded automatic account bypassed readiness through its static alias")
+		t.Fatal("downgraded automatic account bypassed readiness through its wire alias")
 	}
 	if _, allowed := lookup("vless", reader.rows[2].Email, reader.rows[2].Email); allowed {
 		t.Fatal("new unrestricted account entered the degraded policy")

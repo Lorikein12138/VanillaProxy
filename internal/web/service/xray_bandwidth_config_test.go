@@ -295,7 +295,9 @@ func TestSaveBandwidthXrayREALITYPanelSettings(t *testing.T) {
 	if _, exists := stream.REALITY["settings"]; exists {
 		t.Fatal("generated REALITY settings include client metadata")
 	}
-	_, bindings, err := prepareBandwidthXrayConfig(false, &xray.Config{InboundConfigs: []xray.InboundConfig{*generated}}, panel.AccountID)
+	config := &xray.Config{InboundConfigs: []xray.InboundConfig{*generated}}
+	applyTestBandwidthXrayPolicy(t, panel, config, map[string]string{"peer": "shared-account"})
+	_, bindings, err := prepareBandwidthXrayConfigWithPolicy(false, config, panel.AccountID, panel.AutomaticAccountLookup())
 	if err != nil || bindings[inbound.Tag]["peer"] != "shared-account" {
 		t.Fatalf("generated REALITY admission => %v, %v", bindings, err)
 	}

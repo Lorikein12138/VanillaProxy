@@ -79,9 +79,9 @@ func TestClientBandwidthAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	call := func(method, email, body, token string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	callPath := func(method, path, body, token string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, endpoint+email+"/bandwidth", strings.NewReader(body))
+		req := httptest.NewRequest(method, endpoint+path, strings.NewReader(body))
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		req.Header.Set("Content-Type", "application/json")
 		if token != "" {
@@ -93,6 +93,10 @@ func TestClientBandwidthAPI(t *testing.T) {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		return w
+	}
+	call := func(method, email, body, token string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		return callPath(method, email+"/bandwidth", body, token, cookies...)
 	}
 	assertPolicy := func(w *httptest.ResponseRecorder, total int64, nodeRates map[string]int64) {
 		t.Helper()
@@ -114,6 +118,18 @@ func TestClientBandwidthAPI(t *testing.T) {
 				t.Errorf("%s %s returned %d", scope, method, got)
 			}
 		}
+	}
+	prunePath := client.Email + "/bandwidth/prune-node"
+	if got := callPath(http.MethodPost, prunePath, "{}", "").Code; got != http.StatusUnauthorized {
+		t.Errorf("anonymous node cap cleanup returned %d", got)
+	}
+	for _, scope := range []string{model.ApiScopeMonitor, model.ApiScopeNodeSync, model.ApiScopeNodeAdmin} {
+		if got := callPath(http.MethodPost, prunePath, "{}", scope).Code; got != http.StatusForbidden {
+			t.Errorf("%s node cap cleanup returned %d", scope, got)
+		}
+	}
+	if result := callPath(http.MethodPost, prunePath, "{}", model.ApiScopeAdmin); result.Code != http.StatusOK || !strings.Contains(result.Body.String(), "cleanup requires a client ID") {
+		t.Errorf("invalid admin cleanup returned %d: %s", result.Code, result.Body)
 	}
 	assertPolicy(call(http.MethodGet, client.Email, "", model.ApiScopeAdmin), 0, nil)
 	wanted := map[string]int64{"local": 0, "guid:physical-origin": 3000000, legacyKey: 2000000}
@@ -154,6 +170,9 @@ func TestClientBandwidthAPI(t *testing.T) {
 	if login.Code != http.StatusOK || len(login.Result().Cookies()) == 0 {
 		t.Fatalf("no authenticated session: %d %s", login.Code, login.Body)
 	}
+	if got := callPath(http.MethodPost, prunePath, "{}", "", login.Result().Cookies()...).Code; got != http.StatusForbidden {
+		t.Errorf("cookie-authenticated cleanup without a CSRF token returned %d", got)
+	}
 	assertPolicy(call(http.MethodGet, client.Email, "", "", login.Result().Cookies()...), 7000000, wanted)
 
 	if err := db.Where("client_id = ? AND inbound_id = ?", client.Id, inbounds[1].Id).Delete(&model.ClientInbound{}).Error; err != nil {
@@ -165,7 +184,7 @@ func TestClientBandwidthAPI(t *testing.T) {
 	}
 	assertPolicy(call(http.MethodGet, client.Email, "", model.ApiScopeAdmin), 7000000, wanted)
 	retained := map[string]int64{"guid:physical-origin": 3000000}
-	assertPolicy(call(http.MethodPost, client.Email, `{"totalBitsPerSecond":0,"nodeBitsPerSecond":{}}`, model.ApiScopeAdmin), 0, retained)
+	assertPolicy(call(http.MethodPost, client.Email, `{"totalMode":"unlimited","totalBitsPerSecond":0,"nodeBitsPerSecond":{}}`, model.ApiScopeAdmin), 0, retained)
 	policy, err := (service.ClientBandwidthService{}).ReadClientBandwidth(t.Context(), client.Id)
 	if err != nil || policy.TotalBitsPerSecond != 0 || !maps.Equal(policy.NodeBitsPerSecond, retained) {
 		t.Fatalf("authority policy lost the detached node limit: %+v, %v", policy, err)

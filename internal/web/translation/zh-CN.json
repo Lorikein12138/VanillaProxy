@@ -121,8 +121,6 @@
     "routing": "路由",
     "outbounds": "出站",
     "apiDocs": "API 文档",
-    "donate": "捐赠",
-    "sponsors": "赞助商",
     "hosts": "主机",
     "docs": "文档",
     "openMenu": "打开菜单",
@@ -856,19 +854,15 @@
         "total": "总带宽上限",
         "totalHint": "总带宽上限由所有节点共享。不限总带宽时仍保留各节点的独立上限。",
         "totalMode": "总限速模式",
-        "inheritTotal": "继承启动上限",
-        "inheritRate": "继承 {rate} Mbps",
         "unlimited": "不限总带宽",
         "limited": "设置总带宽上限",
         "pending": "限速策略已保存，等待自动节点确认。",
-        "legacyCaps": "旧节点仍使用启动上限（{nodes}）。",
         "positiveTotal": "请输入大于零的总带宽上限。",
         "nodes": "节点带宽上限",
         "nodeExceedsTotal": "节点带宽上限不能超过总带宽上限。",
-        "nodeHint": "留空继承该节点的默认策略，设为 0 则取消该节点的额外限制。",
+        "nodeHint": "留空或设为 0 时，该节点不受额外上限约束。",
         "nodeVia": "{name} 的下游节点 {id}",
         "noNodes": "所选入站暂无关联节点。",
-        "inherit": "继承",
         "local": "本机",
         "unavailable": "此客户端尚未纳入运行中的限速，仍可保存策略。",
         "loadError": "无法读取限速策略。",
@@ -2713,15 +2707,6 @@
         "badVlessRoute": "请输入 0 到 65535 之间的单个数字"
       },
       "dragToReorder": "拖动以重新排列 {name}"
-    },
-    "sponsors": {
-      "title": "赞助商",
-      "intro": "支持 3X-UI 开发的公司。赞助链接将在新标签页中打开。",
-      "become": "成为赞助商",
-      "tag": "赞助",
-      "visit": "访问",
-      "yourBrand": "您的品牌展示位",
-      "yourBrandText": "让每天打开 3X-UI 的数千名服务器管理员看到您的公司。"
     }
   },
   "tgbot": {

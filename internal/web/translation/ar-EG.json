@@ -121,8 +121,6 @@
     "routing": "التوجيه",
     "outbounds": "الصادرات",
     "apiDocs": "توثيق API",
-    "donate": "تبرع",
-    "sponsors": "الرعاة",
     "hosts": "المضيفات",
     "docs": "التوثيق",
     "openMenu": "فتح القائمة",
@@ -856,19 +854,15 @@
         "total": "Total bandwidth cap",
         "totalHint": "Nodes share the total cap. Node caps still apply when there is no total cap.",
         "totalMode": "وضع الحد الإجمالي",
-        "inheritTotal": "وراثة حد بدء التشغيل",
-        "inheritRate": "وراثة {rate} ميجابت/ث",
         "unlimited": "بلا حد إجمالي",
         "limited": "تعيين حد إجمالي",
         "pending": "تم حفظ السياسة وهي بانتظار تأكيد العقد التلقائية.",
-        "legacyCaps": "ما زالت حدود بدء التشغيل سارية على العقد القديمة ({nodes}).",
         "positiveTotal": "أدخل حدًا إجماليًا للنطاق الترددي أكبر من صفر.",
         "nodes": "Node bandwidth caps",
         "nodeExceedsTotal": "A node bandwidth cap cannot exceed the total bandwidth cap.",
-        "nodeHint": "Leave a node blank to inherit its default. Set it to 0 to remove its extra cap.",
+        "nodeHint": "اترك حقل العقدة فارغًا أو أدخل 0 لعدم فرض حد إضافي عليها.",
         "nodeVia": "Node {id} via {name}",
         "noNodes": "No nodes are associated with the selected inbounds.",
-        "inherit": "Inherit",
         "local": "Local panel",
         "unavailable": "This client is outside the running bandwidth limiter. The policy can still be saved.",
         "loadError": "Could not load the bandwidth policy.",
@@ -2713,15 +2707,6 @@
         "badVlessRoute": "أدخل رقماً واحداً بين 0 و65535"
       },
       "dragToReorder": "اسحب لتغيير ترتيب {name}"
-    },
-    "sponsors": {
-      "title": "الرعاة",
-      "intro": "شركات تدعم تطوير 3X-UI. تُفتح روابط الرعاة في علامة تبويب جديدة.",
-      "become": "كن راعيًا",
-      "tag": "راعٍ",
-      "visit": "زيارة",
-      "yourBrand": "علامتك التجارية هنا",
-      "yourBrandText": "ضع شركتك أمام آلاف مسؤولي الخوادم الذين يفتحون 3X-UI كل يوم."
     }
   },
   "tgbot": {

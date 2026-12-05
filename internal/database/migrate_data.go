@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,6 +49,7 @@ func migrationModels() []any {
 		&model.InboundClientIps{},
 		&model.ClientRecord{},
 		&model.ClientBandwidth{},
+		&model.RemovedBandwidthNode{},
 		&model.RemoteBandwidthProxyBinding{},
 		&model.RemoteBandwidthProxyOwnerPin{},
 		&model.ClientInbound{},
@@ -328,6 +330,17 @@ func copyTable(src, dst *gorm.DB, mdl any) (int, error) {
 	}
 	order := strings.Join(stmt.Schema.PrimaryFieldDBNames, ", ")
 	table := stmt.Schema.Table
+	// Panels predating node retirement records have no authoritative history
+	// to copy. Leave the new destination table empty for those sources.
+	if _, retirementHistory := mdl.(*model.RemovedBandwidthNode); retirementHistory {
+		tables, err := src.Migrator().GetTables()
+		if err != nil {
+			return 0, err
+		}
+		if !slices.Contains(tables, table) {
+			return 0, nil
+		}
+	}
 	columns := stmt.Schema.DBNames
 
 	ctx := context.Background()

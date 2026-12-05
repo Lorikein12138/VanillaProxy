@@ -1,7 +1,6 @@
 package bandwidthruntime
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net"
@@ -18,11 +17,11 @@ import (
 
 const (
 	testPanelToken = "0123456789abcdef0123456789ABCDEFfedcba9876543210FEDCBA9876543210"
-	testPanelNode  = `{"id":"node-a","generation":"generation-a","authorityID":"authority-a","tokenFile":"secrets/token","accounts":{"Local.User":{"id":"canonical-a","requestedBitsPerSecond":5000}}}`
+	testPanelNode  = `{"id":"node-a","generation":"generation-a","authorityID":"authority-a","tokenFile":"secrets/token","automaticPolicyFile":"policy.json"}`
 )
 
-func testPanelPeer(id, url string, total int64) string {
-	return fmt.Sprintf(`{"id":%q,"generation":"generation-a","url":%q,"tokenFile":"secrets/token","clients":{"canonical-a":{"totalBitsPerSecond":%d,"nodeBitsPerSecond":2500}}}`, id, url, total)
+func testPanelPeer(id, url, key string) string {
+	return fmt.Sprintf(`{"id":%q,"generation":"generation-a","url":%q,"tokenFile":"secrets/token","automaticPolicy":true,"panelNodeKey":%q}`, id, url, key)
 }
 
 func testPanelAuthority(peers ...string) string {
@@ -63,7 +62,7 @@ func TestPanelConfigDisabled(t *testing.T) {
 
 func TestPanelConfigStrictValidation(t *testing.T) {
 	node := `"node":` + testPanelNode
-	peer := testPanelPeer("node-a", "https://example.test/exchange", 8000)
+	peer := testPanelPeer("node-a", "https://example.test/exchange", "node:1")
 	for _, tt := range []struct {
 		name string
 		body string
@@ -73,24 +72,15 @@ func TestPanelConfigStrictValidation(t *testing.T) {
 		{"case mismatched member", `{"Node":` + testPanelNode + `}`},
 		{"duplicate role", `{` + node + `,` + node + `}`},
 		{"duplicate field", `{` + strings.Replace(node, `"generation":`, `"id":"node-b","generation":`, 1) + `}`},
-		{"duplicate email", `{` + strings.Replace(node, `"Local.User":`, `"Local.User":{},"Local\u002eUser":`, 1) + `}`},
 		{"trailing value", `{` + node + `}{}`},
-		{"invalid email", `{` + strings.Replace(node, `Local.User`, `Local User`, 1) + `}`},
-		{"invalid identity", `{` + strings.Replace(node, `canonical-a`, `canonical-a `, 1) + `}`},
-		{"nonpositive request", `{` + strings.Replace(node, `:5000`, `:0`, 1) + `}`},
-		{"overflowing request", `{` + strings.Replace(node, `:5000`, `:9223372036854775808`, 1) + `}`},
-		{"inconsistent aliases", `{` + strings.Replace(node, `"Local.User":`, `"Alias":{"id":"canonical-a","requestedBitsPerSecond":2000},"Local.User":`, 1) + `}`},
 		{"absolute token path", `{` + strings.Replace(node, `secrets/token`, `/absolute/`+testPanelToken, 1) + `}`},
 		{"parent token path", `{` + strings.Replace(node, `secrets/token`, `../`+testPanelToken, 1) + `}`},
 		{"missing token file", `{` + strings.Replace(node, `secrets/token`, `secrets/`+testPanelToken, 1) + `}`},
 		{"empty authority", `{` + testPanelAuthority() + `}`},
 		{"duplicate node", `{` + testPanelAuthority(peer, peer) + `}`},
-		{"inconsistent total", `{` + testPanelAuthority(peer, testPanelPeer("node-b", "https://example.test/exchange", 9000)) + `}`},
-		{"unsecured endpoint", `{` + testPanelAuthority(testPanelPeer("node-a", "http://example.test/exchange", 8000)) + `}`},
-		{"query endpoint", `{` + testPanelAuthority(testPanelPeer("node-a", "https://example.test/exchange?token="+testPanelToken, 8000)) + `}`},
-		{"userinfo endpoint", `{` + testPanelAuthority(testPanelPeer("node-a", "https://"+testPanelToken+"@example.test/exchange", 8000)) + `}`},
-		{"invalid local limit", `{` + testPanelAuthority(strings.Replace(peer, `:2500`, `:-2500`, 1)) + `}`},
-		{"invalid total limit", `{` + testPanelAuthority(testPanelPeer("node-a", "https://example.test/exchange", 0)) + `}`},
+		{"unsecured endpoint", `{` + testPanelAuthority(testPanelPeer("node-a", "http://example.test/exchange", "node:1")) + `}`},
+		{"query endpoint", `{` + testPanelAuthority(testPanelPeer("node-a", "https://example.test/exchange?token="+testPanelToken, "node:1")) + `}`},
+		{"userinfo endpoint", `{` + testPanelAuthority(testPanelPeer("node-a", "https://"+testPanelToken+"@example.test/exchange", "node:1")) + `}`},
 		{"valid node with invalid authority", `{` + node + `,` + testPanelAuthority(peer, peer) + `}`},
 		{"oversized configuration", `{` + node + `}` + strings.Repeat(" ", maxPanelConfigBytes)},
 	} {
@@ -155,14 +145,6 @@ func TestPanelRuntimeNode(t *testing.T) {
 	if panel.Node() == nil || panel.ExchangeHandler() == nil || panel.done != nil {
 		t.Fatal("node role did not start independently")
 	}
-	if id, ok := panel.AccountID("Local.User"); !ok || id != "canonical-a" {
-		t.Fatalf("account = %q, %t", id, ok)
-	}
-	for _, email := range []string{"local.user", " Local.User", "Local.User ", "canonical-a"} {
-		if _, ok := panel.AccountID(email); ok {
-			t.Fatalf("unexpected account match for %q", email)
-		}
-	}
 	valid := bearerPrefix + testPanelToken
 	for _, invalid := range [][]string{nil, {bearerPrefix + "a" + testPanelToken[1:]}, {"Basic " + testPanelToken}, {valid, valid}} {
 		panelTestExchange(t, panel.ExchangeHandler(), "https", invalid, http.StatusForbidden)
@@ -179,9 +161,10 @@ func TestPanelRuntimeAuthorityAndBoth(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer listener.Close()
-			peer := testPanelPeer("node-a", "https://"+listener.Addr().String()+"/exchange", 8000)
+			peer := testPanelPeer("node-a", "https://"+listener.Addr().String()+"/exchange", "node:1")
 			spec := "{" + testPanelAuthority(peer)
 			if withNode {
+				spec = strings.Replace(spec, "node:1", "local", 1)
 				spec += `,"node":` + testPanelNode
 			}
 			path, _ := writePanelTestConfig(t, spec+"}", testPanelToken+"\n")
@@ -195,14 +178,10 @@ func TestPanelRuntimeAuthorityAndBoth(t *testing.T) {
 			if cfg.targets[0].Authorization != bearerPrefix+testPanelToken {
 				t.Fatal("authority did not configure its credential")
 			}
-			limits, ok := cfg.resolveLimits(context.Background(), "node-a", "generation-a", "canonical-a", nil)
-			if !ok || limits.TotalBitsPerSecond != 8000 || limits.NodeBitsPerSecond != 2500 {
-				t.Fatalf("authority limits = %v, %t", limits, ok)
+			if _, err := StartPanelRuntime(cfg); err == nil {
+				t.Fatal("authority started without a client inventory")
 			}
-			if _, ok := cfg.resolveLimits(context.Background(), "node-a", "wrong", "canonical-a", nil); ok {
-				t.Fatal("authority accepted a different generation")
-			}
-			panel, err := StartPanelRuntime(cfg)
+			panel, err := StartPanelRuntimeWithPolicy(cfg, &testBandwidthInventory{})
 			if err != nil {
 				t.Fatal(err)
 			}
