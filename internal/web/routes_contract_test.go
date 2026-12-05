@@ -2,6 +2,8 @@ package web
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,7 +26,7 @@ and an entry for a removed route documents an endpoint that 404s. This test
 constructs the real router and diffs it against the registry both ways.
 
 Scope: everything under /panel/api/ plus the session-auth surface the
-registry also documents (/login, /logout, /csrf-token, /sponsors,
+registry also documents (/login, /logout, /csrf-token,
 /getTwoFactorEnable, /ws). SPA page routes are UI, not API, and stay out;
 registry paths that start with "/{" describe the standalone subscription
 server, which this engine does not serve.
@@ -34,7 +36,6 @@ var contractExtraRoutes = map[string]bool{
 	"POST /login":              true,
 	"POST /logout":             true,
 	"GET /csrf-token":          true,
-	"GET /sponsors":            true,
 	"POST /getTwoFactorEnable": true,
 	"GET /ws":                  true,
 }
@@ -142,4 +143,15 @@ func TestRouteRegistryContract(t *testing.T) {
 			t.Error(fmt.Errorf("endpoints.ts documents %s but the server does not register it — remove or fix the entry", route))
 		}
 	})
+}
+
+func TestRemovedSponsorEndpoints(t *testing.T) {
+	engine := newTestEngine(t)
+	for _, target := range []string{"/sponsors", "/sponsors/logo/example.png"} {
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))
+		if response.Code != http.StatusNotFound {
+			t.Errorf("GET %s returned %d, want 404", target, response.Code)
+		}
+	}
 }

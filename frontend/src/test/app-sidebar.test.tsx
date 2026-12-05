@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import AppSidebar from '@/layouts/AppSidebar';
+import { PANEL_ROUTE_PATHS } from '@/routes/panelRoutes';
 import { renderWithProviders } from './test-utils';
 
 vi.mock('@/api/queries/useAllSettings', () => ({
@@ -73,4 +74,14 @@ test('labels the palette shortcut with the modifier the platform actually uses',
   const view = await renderSidebar();
   const chip = view.container.querySelector('.sidebar-command-kbd');
   expect(chip?.textContent).toBe('CtrlK');
+});
+
+test('omits the former sponsor page and donation link from panel navigation', async () => {
+  const view = await renderSidebar();
+  fireEvent.mouseEnter(view.container.querySelector('.ant-sidebar')!);
+
+  expect(PANEL_ROUTE_PATHS).not.toContain('/sponsors');
+  expect(screen.queryByRole('menuitem', { name: 'Sponsors' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Donate' })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Documentation' })).toBeTruthy();
 });

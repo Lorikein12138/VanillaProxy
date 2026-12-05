@@ -73,6 +73,9 @@ func StartNode(config NodeConfig) (*Node, error) {
 		config.Authorize == nil || (len(config.ClientRates) == 0 && config.automaticPolicy == nil) || len(config.ClientRates) > bandwidthexchange.MaxClients {
 		return nil, errors.New("invalid bandwidth node configuration")
 	}
+	if config.automaticPolicy != nil && len(config.ClientRates) != 0 {
+		return nil, errors.New("automatic bandwidth policy requires an empty startup client list")
+	}
 	if config.DemandIdle == 0 {
 		config.DemandIdle = defaultDemandIdle
 	}

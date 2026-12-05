@@ -80,6 +80,7 @@ func allModels() []any {
 		&model.ApiToken{},
 		&model.ClientRecord{},
 		&model.ClientBandwidth{},
+		&model.RemovedBandwidthNode{},
 		&model.RemoteBandwidthProxyBinding{},
 		&model.RemoteBandwidthProxyOwnerPin{},
 		&model.ClientInbound{},

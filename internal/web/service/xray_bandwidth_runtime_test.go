@@ -81,16 +81,16 @@ func TestBandwidthKernelTrafficPersistsFromTrafficWriterCallback(t *testing.T) {
 	}
 }
 
-func TestBandwidthKernelAmneziaWGSaveRequiresCanonicalPeerBinding(t *testing.T) {
+func TestBandwidthKernelAmneziaWGSaveRejectsInvalidPeerCIDR(t *testing.T) {
 	setupBandwidthSaveNode(t)
 	const testKey = "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI="
 	inbound := &model.Inbound{
 		Tag: "kernel-amneziawg", Enable: true, Protocol: model.AmneziaWG, Port: 41418,
 		Settings: `{"server":{"kernelMode":true,"subnetIp":"10.45.45.0","subnetCidr":24},
-		"clients":[{"email":"no-account","enable":true,"publicKey":"` + testKey + `","allowedIPs":["10.45.45.2"]}]}`,
+		"clients":[{"email":"no-account","enable":true,"publicKey":"` + testKey + `","allowedIPs":["invalid-cidr"]}]}`,
 	}
-	if err := validateSavedBandwidthInbound(inbound); err == nil || !strings.Contains(err.Error(), "canonical account") {
-		t.Fatalf("unbound enabled kernel peer got %v, want canonical account rejection", err)
+	if err := validateSavedBandwidthInbound(inbound); err == nil || !strings.Contains(err.Error(), "invalid peer AllowedIPs") {
+		t.Fatalf("invalid enabled kernel peer got %v, want AllowedIPs rejection", err)
 	}
 	inbound.Enable = false
 	if err := validateSavedBandwidthInbound(inbound); err != nil {
@@ -247,7 +247,8 @@ func TestBandwidthManagedRuntimeIsolatesStoredInbounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, bindings, err := prepareBandwidthXrayConfigForRuntime(false, generated, panel.AccountID, nil)
+	applyTestBandwidthXrayPolicy(t, panel, generated, map[string]string{"peer": "shared-account"})
+	prepared, bindings, err := prepareBandwidthXrayConfigForRuntime(false, generated, panel.AccountID, panel.AutomaticAccountLookup())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +268,7 @@ func TestBandwidthManagedRuntimeIsolatesStoredInbounds(t *testing.T) {
 		t.Fatalf("runtime retained a listener or binding with no authorized accounts: %v", err)
 	}
 	generated.InboundConfigs = append(generated.InboundConfigs, generated.InboundConfigs[0])
-	if _, _, err := prepareBandwidthXrayConfigForRuntime(false, generated, panel.AccountID, nil); err == nil || !strings.Contains(err.Error(), "unique non-empty inbound tags") {
+	if _, _, err := prepareBandwidthXrayConfigForRuntime(false, generated, panel.AccountID, panel.AutomaticAccountLookup()); err == nil || !strings.Contains(err.Error(), "unique non-empty inbound tags") {
 		t.Fatalf("runtime failed to refuse duplicate tags: %v", err)
 	}
 	release()
@@ -276,7 +277,7 @@ func TestBandwidthManagedRuntimeIsolatesStoredInbounds(t *testing.T) {
 
 func TestBandwidthManagedRuntimeIsolatesNativeInboundErrors(t *testing.T) {
 	setupConflictDB(t)
-	panel := setupBandwidthSaveNode(t)
+	resolve := func(email string) (string, bool) { return "shared-account", email == "peer" || email == "wg-peer" }
 	release, reserveTCP, _ := reserveBandwidthChildTestPorts(t)
 	valid := xray.InboundConfig{
 		Tag: "valid-vless", Port: reserveTCP(), Listen: json_util.RawMessage(`"127.0.0.1"`), Protocol: "vless",
@@ -309,7 +310,11 @@ func TestBandwidthManagedRuntimeIsolatesNativeInboundErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := `managed Xray inbound "` + test.inbound.Tag + `": ` + test.want
-		if err := settings.SaveXraySetting(string(raw)); err == nil || err.Error() != want {
+		var candidate xray.Config
+		if err := json.Unmarshal(raw, &candidate); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateSavedBandwidthXrayTemplate(&candidate, resolve); err == nil || err.Error() != want {
 			t.Fatalf("save returned %v, want %q", err, want)
 		}
 	}
@@ -325,7 +330,7 @@ func TestBandwidthManagedRuntimeIsolatesNativeInboundErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, bindings, err := prepareBandwidthXrayConfigForRuntime(false, config, panel.AccountID, nil)
+	prepared, bindings, err := prepareBandwidthXrayConfigForRuntime(false, config, resolve, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

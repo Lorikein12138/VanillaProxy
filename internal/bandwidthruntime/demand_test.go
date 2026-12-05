@@ -179,12 +179,10 @@ func TestDemandPolicyReplacementCancelsOldPermit(t *testing.T) {
 	})
 	install := func(rate int64) {
 		rates := make(map[string]int64)
-		managed := make(map[string]struct{})
 		if rate > 0 {
 			rates[sharedClient] = rate
-			managed[sharedClient] = struct{}{}
 		}
-		node.installPolicyLocked(&nodePolicyState{rates: rates, managed: managed})
+		node.installPolicyLocked(&nodePolicyState{rates: rates})
 	}
 	node.mu.Lock()
 	install(12_000)

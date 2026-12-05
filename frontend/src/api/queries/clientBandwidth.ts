@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { HttpUtil } from '@/utils';
 
 const bitsPerSecond = z.number().int().nonnegative();
-const totalMode = z.enum(['inherit', 'limited', 'unlimited']);
+const totalMode = z.enum(['limited', 'unlimited']);
 const clientBandwidthPolicySchema = z.object({
   totalMode: totalMode.optional(),
   totalBitsPerSecond: bitsPerSecond,
@@ -12,8 +12,6 @@ const clientBandwidthPolicySchema = z.object({
 const clientBandwidthSchema = clientBandwidthPolicySchema.extend({
   available: z.boolean(),
   accountNodeKeys: z.array(z.string()).optional(),
-  inheritedTotalBitsPerSecond: z.number().nonnegative().optional(),
-  legacyCapNodes: z.array(z.string()).optional(),
   pending: z.boolean().optional(),
 });
 
@@ -21,7 +19,7 @@ export type ClientBandwidth = z.infer<typeof clientBandwidthSchema>;
 export type ClientBandwidthPolicy = z.infer<typeof clientBandwidthPolicySchema>;
 
 export function bandwidthTotalMode(policy: ClientBandwidthPolicy): z.infer<typeof totalMode> {
-  return policy.totalMode ?? (policy.totalBitsPerSecond > 0 ? 'limited' : 'inherit');
+  return policy.totalMode ?? (policy.totalBitsPerSecond > 0 ? 'limited' : 'unlimited');
 }
 
 function bandwidthPath(email: string) {

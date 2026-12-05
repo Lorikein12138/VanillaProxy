@@ -121,8 +121,6 @@
     "routing": "مسیریابی",
     "outbounds": "خروجی‌ها",
     "apiDocs": "مستندات API",
-    "donate": "حمایت مالی",
-    "sponsors": "اسپانسرها",
     "hosts": "میزبان‌ها",
     "docs": "مستندات",
     "openMenu": "باز کردن منو",
@@ -856,19 +854,15 @@
         "total": "Total bandwidth cap",
         "totalHint": "Nodes share the total cap. Node caps still apply when there is no total cap.",
         "totalMode": "حالت سقف کل",
-        "inheritTotal": "به ارث بردن سقف زمان راه‌اندازی",
-        "inheritRate": "به ارث بردن {rate} مگابیت‌برثانیه",
         "unlimited": "بدون سقف کل",
         "limited": "تعیین سقف کل",
         "pending": "سیاست ذخیره شده و در انتظار تأیید گره‌های خودکار است.",
-        "legacyCaps": "سقف‌های زمان راه‌اندازی همچنان روی گره‌های قدیمی ({nodes}) اعمال می‌شوند.",
         "positiveTotal": "سقف کل پهنای باند را بزرگ‌تر از صفر وارد کنید.",
         "nodes": "Node bandwidth caps",
         "nodeExceedsTotal": "A node bandwidth cap cannot exceed the total bandwidth cap.",
-        "nodeHint": "Leave a node blank to inherit its default. Set it to 0 to remove its extra cap.",
+        "nodeHint": "برای اعمال نکردن محدودیت اضافی روی گره، فیلد را خالی بگذارید یا ۰ وارد کنید.",
         "nodeVia": "Node {id} via {name}",
         "noNodes": "No nodes are associated with the selected inbounds.",
-        "inherit": "Inherit",
         "local": "Local panel",
         "unavailable": "This client is outside the running bandwidth limiter. The policy can still be saved.",
         "loadError": "Could not load the bandwidth policy.",
@@ -2713,15 +2707,6 @@
         "badVlessRoute": "یک عدد بین 0 تا 65535 وارد کنید"
       },
       "dragToReorder": "برای تغییر ترتیب {name} بکشید"
-    },
-    "sponsors": {
-      "title": "اسپانسرها",
-      "intro": "شرکت‌هایی که از توسعه‌ی 3X-UI حمایت می‌کنند. لینک‌های اسپانسر در تب جدید باز می‌شوند.",
-      "become": "اسپانسر شوید",
-      "tag": "اسپانسر",
-      "visit": "مشاهده",
-      "yourBrand": "جای برند شما",
-      "yourBrandText": "شرکت خود را جلوی چشم هزاران ادمین سروری بگذارید که هر روز 3X-UI را باز می‌کنند."
     }
   },
   "tgbot": {

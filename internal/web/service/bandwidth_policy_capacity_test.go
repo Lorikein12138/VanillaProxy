@@ -213,6 +213,7 @@ func TestBandwidthCapacityRejectsCrossPeerDetach(t *testing.T) {
 	}
 	initial()
 	if _, err := (ClientBandwidthService{}).Save(t.Context(), nil, records[0].Email, bandwidthruntime.ClientBandwidthPolicy{
+		TotalMode:         bandwidthruntime.BandwidthTotalUnlimited,
 		NodeBitsPerSecond: map[string]int64{},
 	}); err != nil {
 		t.Fatal(err)
@@ -276,6 +277,7 @@ func TestBandwidthCapacityRollsBackRemoteLinkRepairAndTraffic(t *testing.T) {
 		t.Fatalf("rejected snapshot advanced traffic baseline: %d, %v", baseline.Up, err)
 	}
 	if _, err := (ClientBandwidthService{}).Save(t.Context(), nil, records[0].Email, bandwidthruntime.ClientBandwidthPolicy{
+		TotalMode:         bandwidthruntime.BandwidthTotalUnlimited,
 		NodeBitsPerSecond: map[string]int64{},
 	}); err != nil {
 		t.Fatal(err)

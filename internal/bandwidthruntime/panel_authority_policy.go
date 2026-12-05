@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -58,7 +57,8 @@ func (attachment BandwidthAttachment) policyAccount(email string) bandwidthexcha
 	return account
 }
 
-type bandwidthInventoryReader interface {
+// BandwidthInventoryReader returns committed account policies and physical memberships.
+type BandwidthInventoryReader interface {
 	ReadBandwidthInventory(context.Context) ([]BandwidthAccount, error)
 }
 
@@ -101,15 +101,14 @@ type acknowledgedBandwidthPolicy struct {
 	uncertainEmails map[string]struct{}
 	current         bool
 	degraded        bool
+	appliedAt       time.Time
 }
 
 type automaticAuthority struct {
 	cfg       *PanelConfig
-	reader    bandwidthInventoryReader
-	legacy    PolicyReader
+	reader    BandwidthInventoryReader
 	client    *http.Client
 	endpoints map[string]string
-	staticIDs map[string]struct{}
 
 	inventoryMu sync.Mutex
 	mu          sync.RWMutex
@@ -118,16 +117,9 @@ type automaticAuthority struct {
 	capacity    map[string]bandwidthexchange.PolicyCapacityError
 }
 
-func startAutomaticAuthority(cfg *PanelConfig, reader PolicyReader, client *http.Client) (*automaticAuthority, error) {
+func startAutomaticAuthority(cfg *PanelConfig, reader BandwidthInventoryReader, client *http.Client) (*automaticAuthority, error) {
 	endpoints := make(map[string]string)
-	staticIDs := make(map[string]struct{})
 	for _, target := range cfg.targets {
-		for id := range target.ClientIDs {
-			staticIDs[id] = struct{}{}
-		}
-		if !cfg.limits[target.NodeID].automaticPolicy {
-			continue
-		}
 		if err := target.Validate(); err != nil {
 			return nil, err
 		}
@@ -149,8 +141,7 @@ func startAutomaticAuthority(cfg *PanelConfig, reader PolicyReader, client *http
 	if len(endpoints) == 0 {
 		return nil, nil
 	}
-	inventory, ok := reader.(bandwidthInventoryReader)
-	if !ok || client == nil {
+	if reader == nil || client == nil {
 		return nil, errors.New("automatic bandwidth requires a client inventory and HTTPS transport")
 	}
 	transport := client.Transport
@@ -164,7 +155,7 @@ func startAutomaticAuthority(cfg *PanelConfig, reader PolicyReader, client *http
 		return nil, errors.New("automatic bandwidth requires transport TLS verification")
 	}
 	return &automaticAuthority{
-		cfg: cfg, reader: inventory, legacy: reader, endpoints: endpoints, staticIDs: staticIDs,
+		cfg: cfg, reader: reader, endpoints: endpoints,
 		ack: make(map[string]acknowledgedBandwidthPolicy, len(endpoints)),
 		client: &http.Client{Transport: standard, Timeout: client.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -176,17 +167,18 @@ func (a *automaticAuthority) manages(nodeID string) bool {
 	return a != nil && a.endpoints[nodeID] != ""
 }
 
-func (a *automaticAuthority) canonicalID(row BandwidthAccount) (string, error) {
-	if id := a.cfg.panelCanonicalIDs[row.ID]; id != "" {
-		return id, nil
+const bandwidthDatabaseIDPrefix = "panel-db:"
+
+func bandwidthDatabaseID(id int) string {
+	return bandwidthDatabaseIDPrefix + strconv.Itoa(id)
+}
+
+func (a *automaticAuthority) canonicalID(clientID int) string {
+	if alias := a.cfg.panelCanonicalIDs[clientID]; alias != "" {
+		return alias
 	}
-	// Database-managed IDs survive email and timestamp edits. Both supported
-	// database schemas allocate the primary key from a non-reusing sequence.
-	id := "panel-db:" + strconv.Itoa(row.ID)
-	if _, collision := a.staticIDs[id]; collision {
-		return "", errors.New("generated bandwidth identity conflicts with a configured account")
-	}
-	return id, nil
+	// Both databases allocate stable IDs independently of email and timestamps.
+	return bandwidthDatabaseID(clientID)
 }
 
 func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollment, error) {
@@ -194,46 +186,19 @@ func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollme
 	if row.ID <= 0 || !row.Policy.ValidTotal() {
 		return plan, errors.New("invalid committed bandwidth account or total")
 	}
-	canonical, err := a.canonicalID(row)
-	if err != nil {
-		return plan, err
-	}
-	legacyID := a.cfg.panelCanonicalIDs[row.ID]
+	canonical := a.canonicalID(row.ID)
 	total := row.Policy.TotalBitsPerSecond
-	var mixedTotal int64
-	switch row.Policy.Mode() {
-	case BandwidthTotalInherit:
-		total = a.cfg.inheritedBandwidthTotal(row.ID)
-	case BandwidthTotalUnlimited:
-		if legacyID != "" {
-			mixedTotal = a.cfg.legacyBandwidthTotal(legacyID)
-		}
+	for key, attach := range row.Attachments {
+		plan.available = plan.available && a.manages(a.cfg.panelPeers[key]) && len(attach.Bindings) > 0 && !attach.Unsupported
 	}
 	for key, attach := range row.Attachments {
 		peerID := a.cfg.panelPeers[key]
-		peer := a.cfg.limits[peerID]
-		if a.manages(peerID) {
-			plan.available = plan.available && len(attach.Bindings) > 0 && !attach.Unsupported
+		if !a.manages(peerID) || (total > 0 && !plan.available) || len(attach.Bindings) == 0 {
 			continue
 		}
-		_, legacy := peer.legacyAliasLimits(legacyID)
-		plan.available = plan.available && legacy && (key != "local" || a.cfg.accounts[row.Email] == legacyID)
-	}
-	for key, attach := range row.Attachments {
-		peerID := a.cfg.panelPeers[key]
-		if !a.manages(peerID) || (total > 0 && !plan.available) {
-			continue
-		}
-		if len(attach.Bindings) == 0 {
-			continue
-		}
-		peer := a.cfg.limits[peerID]
-		rate := peer.clients[legacyID].NodeBitsPerSecond
-		if override, present := row.Policy.NodeBitsPerSecond[key]; present {
-			if override < 0 || override > MaxPanelBitsPerSecond {
-				return plan, errors.New("invalid committed bandwidth node limit")
-			}
-			rate = override
+		rate := row.Policy.NodeBitsPerSecond[key]
+		if rate < 0 || rate > MaxPanelBitsPerSecond {
+			return plan, errors.New("invalid committed bandwidth node limit")
 		}
 		if rate > 0 && attach.Unsupported {
 			continue
@@ -242,7 +207,7 @@ func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollme
 		if total > 0 || rate > 0 {
 			// Metered peers sharing an alias use the same total for
 			// reservations. Nodes with no cap still get an empty ID.
-			grantTotal := max(total, mixedTotal)
+			grantTotal := total
 			if grantTotal == 0 {
 				// Only the per-node limit should bind; the allocator still needs
 				// a positive total and must account for retained reservations.
@@ -331,9 +296,8 @@ func makePolicyCandidate(target bandwidthexchange.Target, accounts map[int]enrol
 			Accounts: make([]bandwidthexchange.PolicyAccount, 0, len(accounts)),
 		},
 		emailIDs:  make(map[string]int, len(accounts)),
-		clientIDs: make(map[string]struct{}, len(target.ClientIDs)),
+		clientIDs: make(map[string]struct{}, len(accounts)),
 	}
-	maps.Copy(candidate.clientIDs, target.ClientIDs)
 	for id, account := range accounts {
 		candidate.emailIDs[account.account.Email] = id
 		candidate.snapshot.Accounts = append(candidate.snapshot.Accounts, account.account)
@@ -345,7 +309,7 @@ func makePolicyCandidate(target bandwidthexchange.Target, accounts map[int]enrol
 		return strings.Compare(x.Email, y.Email)
 	})
 	var err error
-	candidate.data, candidate.usage, err = candidate.snapshot.EncodeForPublish(target.ClientIDs)
+	candidate.data, candidate.usage, err = candidate.snapshot.EncodeForPublish(nil)
 	return candidate, err
 }
 
@@ -410,7 +374,7 @@ func (a *automaticAuthority) publish(ctx context.Context, target bandwidthexchan
 	a.mu.Lock()
 	a.ack[target.NodeID] = acknowledgedBandwidthPolicy{
 		accounts: accounts, emailIDs: candidate.emailIDs, readyEmails: ready,
-		clientIDs: candidate.clientIDs, current: true, degraded: degraded,
+		clientIDs: candidate.clientIDs, current: true, degraded: degraded, appliedAt: time.Now(),
 	}
 	a.mu.Unlock()
 	if !degraded {
@@ -527,38 +491,46 @@ func (a *automaticAuthority) confirmed(id int, plan automaticEnrollment, require
 	return true
 }
 
-func (a *automaticAuthority) readyForLegacy(clientID string) bool {
-	id, alias := a.cfg.panelClients[clientID]
-	if !alias {
-		return true
+// BandwidthPeerConfirmedRemoval requires a fresh full publication that excludes
+// this client from the identified peer. The caller separately verifies revocation
+// from that peer's live account and proxy configuration.
+func (panel *PanelRuntime) BandwidthPeerConfirmedRemoval(key string, clientID int, email string) bool {
+	if !panel.HasAutomaticBandwidthPolicy() {
+		return false
 	}
+	a := panel.automaticPolicy
+	nodeID := a.cfg.panelPeers[key]
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	plan, exists := a.desired[id]
-	return exists && a.confirmed(id, plan, false)
+	plan, desired := a.desired[clientID]
+	ack := a.ack[nodeID]
+	if !desired || plan.email != email || !ack.current || ack.degraded || time.Since(ack.appliedAt) > bandwidthlease.Retention {
+		return false
+	}
+	_, wanted := plan.peers[nodeID]
+	_, applied := ack.accounts[clientID]
+	_, emailApplied := ack.emailIDs[email]
+	_, uncertain := ack.uncertain[clientID]
+	_, emailUncertain := ack.uncertainEmails[email]
+	return !wanted && !applied && !emailApplied && !uncertain && !emailUncertain
 }
 
 func (a *automaticAuthority) resolveLimits(ctx context.Context, nodeID, generation, clientID string) (bandwidthlease.Limits, bool) {
-	if ctx.Err() != nil || a.cfg.limits[nodeID].generation != generation {
+	if ctx.Err() != nil || clientID == "" || !a.manages(nodeID) || a.cfg.peerGenerations[nodeID] != generation {
 		return bandwidthlease.Limits{}, false
 	}
 	a.mu.RLock()
+	defer a.mu.RUnlock()
 	ack := a.ack[nodeID]
 	if !ack.current {
-		a.mu.RUnlock()
 		return bandwidthlease.Limits{}, false
 	}
 	for id, account := range ack.accounts {
 		if account.account.ClientID == clientID {
 			plan, exists := a.desired[id]
 			eligible := exists && a.confirmed(id, plan, false)
-			a.mu.RUnlock()
 			return account.limits, eligible
 		}
 	}
-	a.mu.RUnlock()
-	if !a.readyForLegacy(clientID) {
-		return bandwidthlease.Limits{}, false
-	}
-	return a.cfg.resolveLimits(ctx, nodeID, generation, clientID, a.legacy)
+	return bandwidthlease.Limits{}, false
 }

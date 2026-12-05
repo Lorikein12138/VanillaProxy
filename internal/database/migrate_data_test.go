@@ -2,6 +2,7 @@ package database
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,6 +95,10 @@ func TestMigrateData_PreservesFalseDefaultedColumnsAndClientIDSequence(t *testin
 	}).Error; err != nil {
 		t.Fatalf("seed bandwidth modes: %v", err)
 	}
+	removedNodes := []model.RemovedBandwidthNode{{NodeID: 41, GUID: "deleted-peer", Continuous: true, Retired: true}, {NodeID: 42, Retired: true}}
+	if err := src.Create(&removedNodes).Error; err != nil {
+		t.Fatalf("seed removed node identities: %v", err)
+	}
 	const deletedID = 1000
 	deleted := &model.ClientRecord{Id: deletedID, Email: "deleted@example.com"}
 	if err := src.Create(deleted).Error; err != nil {
@@ -140,6 +145,14 @@ func TestMigrateData_PreservesFalseDefaultedColumnsAndClientIDSequence(t *testin
 		}
 	}
 	checkBandwidthModes(dst)
+	checkRemovedNodeIdentities := func(db *gorm.DB) {
+		t.Helper()
+		var rows []model.RemovedBandwidthNode
+		if err := db.Order("node_id").Find(&rows).Error; err != nil || !slices.Equal(rows, removedNodes) {
+			t.Fatalf("copied removed node identities = %+v, %v", rows, err)
+		}
+	}
+	checkRemovedNodeIdentities(dst)
 
 	var off model.ClientRecord
 	if err := dst.Where("email = ?", "off@example.com").First(&off).Error; err != nil {
@@ -198,6 +211,7 @@ func TestMigrateData_PreservesFalseDefaultedColumnsAndClientIDSequence(t *testin
 	}
 	defer closeGorm(exported)
 	checkBandwidthModes(exported)
+	checkRemovedNodeIdentities(exported)
 	checkNextID(exported, deletedID+4)
 }
 
@@ -253,6 +267,39 @@ func TestSQLiteClientSequencePreservesDeletedIDs(t *testing.T) {
 	second := &model.ClientRecord{Email: "second@example.com"}
 	if err := dst.Create(second).Error; err != nil || second.Id != deletedID+2 {
 		t.Fatalf("second generated client ID = %d, %v, want %d", second.Id, err, deletedID+2)
+	}
+}
+
+func TestCopyNodeRetirementIdentitiesFromSQLite(t *testing.T) {
+	open := func(name string) *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(sqlite.Open(t.TempDir()+"/"+name), &gorm.Config{Logger: logger.Discard})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { closeGorm(db) })
+		return db
+	}
+	src, dst := open("source.db"), open("destination.db")
+	if err := dst.AutoMigrate(&model.RemovedBandwidthNode{}); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := copyTable(src, dst, &model.RemovedBandwidthNode{}); err != nil || count != 0 {
+		t.Fatalf("older source copied %d retirement identities, %v", count, err)
+	}
+	if err := src.AutoMigrate(&model.RemovedBandwidthNode{}); err != nil {
+		t.Fatal(err)
+	}
+	identities := []model.RemovedBandwidthNode{{NodeID: 41, GUID: "known-removed-node", Continuous: true, Retired: true}, {NodeID: 42, Retired: true}}
+	if err := src.Create(&identities).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count, err := copyTable(src, dst, &model.RemovedBandwidthNode{}); err != nil || count != len(identities) {
+		t.Fatalf("source copied %d retirement identities, %v", count, err)
+	}
+	var saved []model.RemovedBandwidthNode
+	if err := dst.Order("node_id").Find(&saved).Error; err != nil || !slices.Equal(saved, identities) {
+		t.Fatalf("copied retirement identities = %+v, %v", saved, err)
 	}
 }
 

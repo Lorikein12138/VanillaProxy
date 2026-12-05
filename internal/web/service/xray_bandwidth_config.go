@@ -50,6 +50,8 @@ func logBandwidthInboundIsolation(tag, protocol string) {
 	logger.Warningf("Bandwidth-managed Xray skipped incompatible inbound %q using protocol %q", tag, protocol)
 }
 
+var errBandwidthCanonicalAccount = errors.New("has a client without a canonical account binding")
+
 func prepareBandwidthXrayConfigForMode(allowUnmetered bool, config *xray.Config, resolveAccount func(email string) (string, bool), automaticAccounts func(protocol, email, credential string) (string, bool), isolateIncompatible bool) (*xray.Config, map[string]map[string]string, error) {
 	if config == nil || resolveAccount == nil {
 		return nil, nil, errors.New("managed Xray requires a configuration and account resolver")
@@ -91,6 +93,9 @@ func prepareBandwidthXrayConfigForMode(allowUnmetered bool, config *xray.Config,
 			err = validateNativeBandwidthXrayInbound(inbound, bindings, isolateIncompatible)
 		}
 		if err != nil {
+			if automaticAccounts != nil && errors.Is(err, errBandwidthCanonicalAccount) {
+				return nil, nil, fmt.Errorf("managed Xray inbound %q requires a database-backed account binding before automatic bandwidth policy can serve it: %w", inbound.Tag, err)
+			}
 			if isolateIncompatible {
 				logBandwidthInboundIsolation(inbound.Tag, inbound.Protocol)
 				continue
@@ -207,7 +212,7 @@ func prepareBandwidthXrayInbound(inbound *xray.InboundConfig, allowUnmetered boo
 			continue
 		}
 		if !ok || !validBandwidthXrayIdentity(id) {
-			return nil, errors.New("has a client without a canonical account binding")
+			return nil, errBandwidthCanonicalAccount
 		}
 		if !appliesAutomaticPolicy && !mappedProxy {
 			legacyAccountIDs[identity] = id

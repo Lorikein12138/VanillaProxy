@@ -813,7 +813,7 @@ export default function ClientFormModal({
         bandwidthPolicy = {
           totalBitsPerSecond,
           nodeBitsPerSecond,
-          ...(totalMode === 'unlimited' ? { totalMode } : {}),
+          totalMode,
         };
       }
     }

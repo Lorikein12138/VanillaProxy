@@ -76,9 +76,9 @@ const bandwidthPolicyProperties = {
   nodeBitsPerSecond: { type: 'object', additionalProperties: bandwidthRateSchema },
   totalMode: {
     type: 'string',
-    enum: ['inherit', 'limited', 'unlimited'],
+    enum: ['limited', 'unlimited'],
     description:
-      'Use inherit or unlimited with zero, or limited with a positive total. If omitted, zero inherits and a positive total sets a cap.',
+      'Use unlimited with zero or limited with a positive total. A positive total can omit the mode. Clearing an existing total cap requires explicit unlimited.',
   },
 };
 const bandwidthPolicyResponseSchema = {
@@ -87,17 +87,6 @@ const bandwidthPolicyResponseSchema = {
     ...bandwidthPolicyProperties,
     available: { type: 'boolean' },
     accountNodeKeys: { type: 'array', items: { type: 'string' } },
-    inheritedTotalBitsPerSecond: {
-      type: 'integer',
-      format: 'int64',
-      minimum: 0,
-      description: 'Startup total associated with this client, when configured.',
-    },
-    legacyCapNodes: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Legacy nodes with a configured startup cap that unlimited mode cannot remove.',
-    },
     pending: { type: 'boolean', description: 'Automatic nodes still need to confirm the policy.' },
   },
   required: ['totalBitsPerSecond', 'totalMode', 'nodeBitsPerSecond', 'available'],
@@ -273,13 +262,6 @@ export const sections: readonly Section[] = [
         summary:
           'Mint a CSRF token for the current session. The SPA replays it in the X-CSRF-Token header on unsafe requests. Bearer-token callers can skip this — the middleware short-circuits CSRF for authenticated API requests.',
         response: '{\n  "success": true,\n  "obj": "csrf-token-string"\n}',
-      },
-      {
-        method: 'GET',
-        path: '/sponsors',
-        summary:
-          'Public. Active paid sponsor placements read from the project sponsors.json (cached for 1h); entries outside their from/until window are dropped. Logos are proxied by the panel at /sponsors/logo/{name}. Used by the login page and panel sponsor slots.',
-        responseSchema: 'SponsorList',
       },
       {
         method: 'POST',
@@ -1293,7 +1275,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/clients/:email/bandwidth',
         summary: 'Read the bandwidth policy for a client.',
         description:
-          'Rates are nonnegative integer bits per second. totalMode distinguishes inheriting the startup cap, setting a positive shared cap, and removing the shared cap. An omitted node inherits its default, while an explicit node rate of zero removes its extra cap. Saved overrides for detached nodes are returned for reattachment.',
+          'Rates are nonnegative integer bits per second. Use limited for a positive shared cap and unlimited for zero. An omitted or zero node rate adds no node cap. Saved caps for detached nodes are returned for reattachment.',
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (URL-encoded).' },
         ],
@@ -1306,7 +1288,7 @@ export const sections: readonly Section[] = [
         path: '/panel/api/clients/:email/bandwidth',
         summary: 'Set the bandwidth policy for a client and its associated nodes.',
         description:
-          'Use bandwidthNodeKey values for currently attached nodes. Saved overrides for detached nodes are retained. A positive total must be at least as high as each submitted node cap. To remove the total cap, send totalMode unlimited with zero. Existing clients that omit totalMode retain the previous interpretation of zero as inherit. Check pending for automatic confirmation and legacyCapNodes for startup caps that remain in effect.',
+          'Use bandwidthNodeKey values for currently attached nodes. Saved overrides for detached nodes are retained. A positive total must be at least as high as each submitted node cap. To remove the total cap, send totalMode unlimited with zero. An omitted mode accepts a positive total or leaves a zero total unchanged. Check pending for automatic confirmation.',
         params: [
           { name: 'email', in: 'path', type: 'string', desc: 'Client email (URL-encoded).' },
         ],
@@ -1317,6 +1299,37 @@ export const sections: readonly Section[] = [
         },
         body: '{\n  "totalBitsPerSecond": 20000000,\n  "nodeBitsPerSecond": { "local": 0 }\n}',
         responseObjectSchema: bandwidthPolicyResponseSchema,
+      },
+      {
+        method: 'POST',
+        path: '/panel/api/clients/:email/bandwidth/prune-node',
+        summary: 'Remove one verified obsolete node cap.',
+        description:
+          'Requires an admin token or panel login. Use clientId from the client record and the current node cap from GET bandwidth. For a remote cap, verify the direct nodeId referred to the same physical nodeGuid throughout the life of the cap. The panel also requires an uninterrupted identity record from node creation. Confirm account-revoked after verifying removal of native and proxy credentials and closure of old connections. The authority checks for a current complete acknowledgement. Confirm node-retired after verifying permanent shutdown and removal from the panel and authority topology. For local use account-revoked and omit nodeId and nodeGuid. An absent cap returns removed: false.',
+        params: [
+          { name: 'email', in: 'path', type: 'string', desc: 'Client email (URL-encoded).' },
+        ],
+        requestSchema: {
+          type: 'object',
+          properties: {
+            clientId: { type: 'integer', minimum: 1 },
+            nodeKey: { type: 'string', description: 'local, node:<id>, or guid:<guid>.' },
+            nodeId: {
+              type: 'integer',
+              minimum: 1,
+              description: 'Direct panel ID for a remote node.',
+            },
+            nodeGuid: { type: 'string', description: 'Verified physical GUID for a remote node.' },
+            expectedBitsPerSecond: bandwidthRateSchema,
+            confirmation: { type: 'string', enum: ['account-revoked', 'node-retired'] },
+          },
+          required: ['clientId', 'nodeKey', 'expectedBitsPerSecond', 'confirmation'],
+        },
+        responseObjectSchema: {
+          type: 'object',
+          properties: { removed: { type: 'boolean' } },
+          required: ['removed'],
+        },
       },
       {
         method: 'GET',

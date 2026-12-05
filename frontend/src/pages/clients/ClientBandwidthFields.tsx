@@ -49,7 +49,6 @@ interface RateFieldProps {
 }
 
 function RateField({ id, label, hint, placeholder, value, disabled, onChange }: RateFieldProps) {
-  const { t } = useTranslation();
   return (
     <Form.Item htmlFor={id} label={label} extra={hint}>
       <InputNumber<string>
@@ -59,7 +58,7 @@ function RateField({ id, label, hint, placeholder, value, disabled, onChange }: 
         max={formatMbps(Number.MAX_SAFE_INTEGER)}
         precision={6}
         value={value === undefined ? null : formatMbps(value)}
-        placeholder={placeholder ?? t('pages.clients.bandwidth.inherit')}
+        placeholder={placeholder}
         suffix="Mbps"
         disabled={disabled}
         style={{ width: '100%' }}
@@ -127,17 +126,11 @@ export default function ClientBandwidthFields({
   };
   const nodeFields = [...nodeKeys].map(nodeField);
   const mode = bandwidthTotalMode(policy);
-  const legacyNodes = mode === 'unlimited' ? policy.legacyCapNodes?.map(nodeField) : undefined;
   const pending = policy.pending;
-  const inheritedRate = policy.inheritedTotalBitsPerSecond;
-  const inheritedLabel =
-    inheritedRate && Number.isSafeInteger(inheritedRate)
-      ? t('pages.clients.bandwidth.inheritRate', { rate: formatMbps(inheritedRate) })
-      : t('pages.clients.bandwidth.inheritTotal');
 
   return (
     <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
-      {!policy.available && !pending && !legacyNodes?.length && (
+      {!policy.available && !pending && (
         <Alert showIcon type="warning" title={t('pages.clients.bandwidth.unavailable')} />
       )}
       {pending && (
@@ -146,15 +139,6 @@ export default function ClientBandwidthFields({
           type="info"
           title={t('pages.clients.bandwidth.pending')}
           action={<Button onClick={onRetry}>{t('refresh')}</Button>}
-        />
-      )}
-      {!!legacyNodes?.length && (
-        <Alert
-          showIcon
-          type="warning"
-          title={t('pages.clients.bandwidth.legacyCaps', {
-            nodes: legacyNodes.map(({ label }) => label).join(', '),
-          })}
         />
       )}
       <Form.Item
@@ -166,7 +150,6 @@ export default function ClientBandwidthFields({
           disabled={disabled}
           value={mode}
           options={[
-            { value: 'inherit', label: inheritedLabel },
             { value: 'unlimited', label: t('pages.clients.bandwidth.unlimited') },
             { value: 'limited', label: t('pages.clients.bandwidth.limited') },
           ]}

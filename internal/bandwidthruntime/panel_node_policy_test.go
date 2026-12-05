@@ -15,7 +15,7 @@ import (
 )
 
 func TestAutomaticNodePolicyActivationAndRestart(t *testing.T) {
-	spec := `{"node":` + strings.Replace(testPanelNode, `"id":`, `"automaticPolicyFile":"policy.json","allowUnmeteredXrayAccounts":true,"id":`, 1) + `}`
+	spec := `{"node":` + strings.Replace(testPanelNode, `"id":`, `"allowUnmeteredXrayAccounts":true,"id":`, 1) + `}`
 	path, _ := writePanelTestConfig(t, spec, testPanelToken)
 	start := func() *PanelRuntime {
 		t.Helper()
@@ -109,8 +109,8 @@ func TestAutomaticNodePolicyActivationAndRestart(t *testing.T) {
 	if _, ok := lookup("vless", "Local.User", "old-vless-id"); ok {
 		t.Fatal("absent account fell back to the old generated Xray policy")
 	}
-	if id, ok := panel.AccountID("Local.User"); !ok || id != "canonical-a" {
-		t.Fatal("non-Xray legacy resolver lost its account")
+	if _, ok := panel.AccountID("Local.User"); ok {
+		t.Fatal("a startup account unexpectedly bypasses policy")
 	}
 	if _, ok := lookup("vless", "Exempt.User", "replacement-vless-id"); ok {
 		t.Fatal("a replacement credential inherited the old unrestricted authorization")

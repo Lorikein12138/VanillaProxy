@@ -2,9 +2,7 @@ package service
 
 import (
 	"errors"
-	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -41,11 +39,11 @@ func TestClientBandwidthExplicitTotalPersists(t *testing.T) {
 			t.Fatalf("settings = %+v, %v", settings, err)
 		}
 	}
-	assertMode(bandwidthruntime.BandwidthTotalInherit, 0)
+	assertMode(bandwidthruntime.BandwidthTotalUnlimited, 0)
 	if err := db.Exec("INSERT INTO client_bandwidth (client_id, total_bits_per_second, node_bits_per_second) VALUES (?, 0, '{}')", record.Id).Error; err != nil {
 		t.Fatal(err)
 	}
-	assertMode(bandwidthruntime.BandwidthTotalInherit, 0)
+	assertMode(bandwidthruntime.BandwidthTotalUnlimited, 0)
 	unlimited := bandwidthruntime.ClientBandwidthPolicy{
 		TotalMode: bandwidthruntime.BandwidthTotalUnlimited, NodeBitsPerSecond: map[string]int64{},
 	}
@@ -57,14 +55,14 @@ func TestClientBandwidthExplicitTotalPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertMode(bandwidthruntime.BandwidthTotalUnlimited, 0)
-	// Both policies carry zero; an idempotent create may only match the saved mode.
+	// Omitted and explicit modes describe the same saved zero.
 	initial := &clientBandwidthCreation{policy: unlimited}
 	if err := initial.matchSavedPolicy(database.GetDB(), record.Id); err != nil {
 		t.Fatal(err)
 	}
-	initial.policy.TotalMode = bandwidthruntime.BandwidthTotalInherit
-	if err := initial.matchSavedPolicy(database.GetDB(), record.Id); !errors.Is(err, errInitialClientBandwidthConflict) {
-		t.Fatalf("historical zero matched explicit zero: %v", err)
+	initial.policy.TotalMode = ""
+	if err := initial.matchSavedPolicy(database.GetDB(), record.Id); err != nil {
+		t.Fatalf("historical zero did not match explicit zero: %v", err)
 	}
 	db = database.GetDB()
 	const oldRate int64 = 30_000_000
@@ -101,10 +99,14 @@ func TestClientBandwidthExplicitTotalPersists(t *testing.T) {
 	}
 	assertMode(bandwidthruntime.BandwidthTotalLimited, positive.TotalBitsPerSecond)
 	legacy := bandwidthruntime.ClientBandwidthPolicy{NodeBitsPerSecond: map[string]int64{}}
-	if _, err := svc.Save(ctx, nil, record.Email, legacy); err != nil {
+	if _, err := svc.Save(ctx, nil, record.Email, legacy); err == nil || !strings.Contains(err.Error(), "unlimited explicitly") {
+		t.Fatalf("implicit zero removal = %v", err)
+	}
+	assertMode(bandwidthruntime.BandwidthTotalLimited, positive.TotalBitsPerSecond)
+	if _, err := svc.Save(ctx, nil, record.Email, unlimited); err != nil {
 		t.Fatal(err)
 	}
-	assertMode(bandwidthruntime.BandwidthTotalInherit, 0)
+	assertMode(bandwidthruntime.BandwidthTotalUnlimited, 0)
 	if err := database.GetDB().Delete(&record).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -113,49 +115,15 @@ func TestClientBandwidthExplicitTotalPersists(t *testing.T) {
 	}
 }
 
-func TestClientBandwidthLegacyStartupStatus(t *testing.T) {
-	setupBulkDB(t)
-	db := database.GetDB()
-	node := seedCapacityRemoteNode(t, "legacy-bandwidth")
-	client := model.Client{Email: "legacy@example.test", ID: "11111111-2222-4333-8444-555555555555", Enable: true}
-	seedCapacityVLESS(t, node.Id, 52651, []model.Client{client}, true)
-	var record model.ClientRecord
-	if err := db.Where("email = ?", client.Email).First(&record).Error; err != nil {
-		t.Fatal(err)
-	}
-	nodeKey := synthNodeGuid(node.Id)
-	setTestBandwidthAuthorityConfig(t, fmt.Sprintf(`{"authority":{
-		"nodes":[{"id":"legacy","generation":"test-gen","url":"https://127.0.0.1:1/bandwidth/v1/exchange","tokenFile":"token",
-		"panelNodeKey":%q,"clients":{"old-alias":{"totalBitsPerSecond":100000000}}}],
-		"panelClients":{"old-alias":%d}}}`, nodeKey, record.Id))
-	ctx := t.Context()
-	svc := ClientBandwidthService{}
-	before, err := svc.Get(ctx, nil, record.Email)
-	if err != nil || !before.Available || before.Pending || before.TotalMode != bandwidthruntime.BandwidthTotalInherit ||
-		before.InheritedTotalBitsPerSecond != 100_000_000 || !slices.Equal(before.LegacyCapNodes, []string{nodeKey}) {
-		t.Fatalf("inherited settings = %+v, %v", before, err)
-	}
-	unlimited := bandwidthruntime.ClientBandwidthPolicy{TotalMode: bandwidthruntime.BandwidthTotalUnlimited, NodeBitsPerSecond: map[string]int64{}}
-	check := func(settings ClientBandwidthSettings, err error) {
-		t.Helper()
-		if err != nil || settings.Available || settings.Pending || settings.TotalMode != bandwidthruntime.BandwidthTotalUnlimited ||
-			settings.InheritedTotalBitsPerSecond != before.InheritedTotalBitsPerSecond || !slices.Equal(settings.LegacyCapNodes, before.LegacyCapNodes) {
-			t.Fatalf("legacy explicit settings = %+v, %v", settings, err)
-		}
-	}
-	check(svc.Save(ctx, nil, record.Email, unlimited))
-	check(svc.Get(ctx, nil, record.Email))
-}
-
 func TestDecodeClientBandwidthTotalMode(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		body string
 		mode bandwidthruntime.BandwidthTotalMode
 	}{
-		{"legacy zero", `"totalBitsPerSecond":0`, bandwidthruntime.BandwidthTotalInherit},
+		{"legacy zero", `"totalBitsPerSecond":0`, bandwidthruntime.BandwidthTotalUnlimited},
 		{"legacy positive", `"totalBitsPerSecond":25`, bandwidthruntime.BandwidthTotalLimited},
-		{"explicit inheritance", `"totalMode":"inherit","totalBitsPerSecond":0`, bandwidthruntime.BandwidthTotalInherit},
+		{"explicit inheritance", `"totalMode":"inherit","totalBitsPerSecond":0`, ""},
 		{"explicit unlimited", `"totalMode":"unlimited","totalBitsPerSecond":0`, bandwidthruntime.BandwidthTotalUnlimited},
 		{"explicit limit", `"totalMode":"limited","totalBitsPerSecond":30`, bandwidthruntime.BandwidthTotalLimited},
 		{"unknown", `"totalMode":"unset","totalBitsPerSecond":0`, ""},
