@@ -439,6 +439,7 @@ jobs:
           tests=(
             TestPatchedWireGuardEnablesGateOnNativeInbound
             TestPatchedMASQUECONNECTIPMetersLoopback
+            TestGeneratedMixedBandwidthOverLoopback
             TestNativeGRPCStartReturnsBindErrorAndCloseReleasesPort
             TestManagedVLESSREALITYVisionEncryptionMetersBothDirections
           )

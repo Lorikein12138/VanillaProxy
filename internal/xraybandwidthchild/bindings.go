@@ -87,6 +87,9 @@ func (b bindings) resolve(ctx context.Context, user *protocol.MemoryUser) (strin
 		client, known := bound.clients[user.Email]
 		if known {
 			if bound.static && user.Account == nil {
+				if bound.protocol == "socks" && bound.alternate == "http" && client.id == launch.UnmeteredXrayAccountID {
+					return "", false, nil
+				}
 				return client.id, true, nil
 			}
 			protocol, credential := accountIdentity(user.Account)
