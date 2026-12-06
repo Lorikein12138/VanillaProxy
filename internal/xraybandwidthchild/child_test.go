@@ -382,6 +382,47 @@ func TestBindClientsUsesStaticUsernameAndSS2022Key(t *testing.T) {
 	}
 }
 
+func TestGeneratedMixedExemptionRequiresExactStaticBinding(t *testing.T) {
+	const config = `{"inbounds":[
+		{"tag":"http","port":20001,"protocol":"http","settings":{"accounts":[{"user":"client-email","pass":"http-test"}]}},
+		{"tag":"mixed","port":20002,"protocol":"mixed","settings":{"auth":"password","accounts":[{"user":"client-email","pass":"mixed-test"}]}}
+	]}`
+	cfg, err := serial.LoadJSONConfig(strings.NewReader(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, _, err := bindClients(cfg, map[string]map[string]string{
+		"http": {email: launch.UnmeteredXrayAccountID}, "mixed": {email: launch.UnmeteredXrayAccountID},
+	}, map[string]bool{"http": true, "mixed": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	static := &protocol.MemoryUser{Email: email}
+	for _, tc := range []struct {
+		name, tag, protocol string
+		user                *protocol.MemoryUser
+		wantID              string
+		wantManaged         bool
+		wantErr             bool
+	}{
+		{name: "mixed SOCKS", tag: "mixed", protocol: "socks", user: static},
+		{name: "mixed HTTP", tag: "mixed", protocol: "http", user: static},
+		{name: "standalone HTTP", tag: "http", protocol: "http", user: static, wantID: launch.UnmeteredXrayAccountID, wantManaged: true},
+		{name: "missing identity", tag: "mixed", protocol: "socks", wantManaged: true, wantErr: true},
+		{name: "unknown username case", tag: "mixed", protocol: "http", user: &protocol.MemoryUser{Email: strings.ToUpper(email)}, wantManaged: true, wantErr: true},
+		{name: "wrong protocol", tag: "mixed", protocol: protocolSS2022, user: static, wantManaged: true, wantErr: true},
+		{name: "unexpected typed account", tag: "mixed", protocol: "socks", user: &protocol.MemoryUser{Email: email, Account: &ss2022.MemoryAccount{}}, wantManaged: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := session.ContextWithInbound(t.Context(), &session.Inbound{Tag: tc.tag, Name: tc.protocol})
+			id, managed, err := bound.resolve(ctx, tc.user)
+			if id != tc.wantID || managed != tc.wantManaged || (err != nil) != tc.wantErr {
+				t.Fatalf("resolve = %q, %v, %v, want ID %q, managed=%v, error=%v", id, managed, err, tc.wantID, tc.wantManaged, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestRunMetersVLESSOverIPC(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
