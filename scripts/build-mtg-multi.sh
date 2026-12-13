@@ -40,7 +40,7 @@ cp "$project_dir/internal/bandwidthipc/ipc.go" "$project_dir/internal/bandwidthi
 cp "$project_dir/internal/xraybandwidthchild/launch/ready.go" internal/vanillalaunch/ready.go
 
 export CGO_ENABLED=0 GOOS=linux GOARCH GOARM
-export GOENV=off GOWORK=off GOTOOLCHAIN=go1.27.4
+export GOENV=off GOWORK=off GOTOOLCHAIN=go1.27.5
 export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
 export GOFLAGS='' GOPRIVATE='' GONOPROXY='' GONOSUMDB='' GOINSECURE=''
 go build -trimpath -mod=readonly -buildvcs=false \
