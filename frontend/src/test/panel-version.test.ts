@@ -21,6 +21,14 @@ describe('isPanelUpdateAvailable', () => {
     expect(isPanelUpdateAvailable('2.6.5', 'v2.6.4')).toBe(true);
   });
 
+  it('compares baseline first and then numeric revisions', () => {
+    expect(isPanelUpdateAvailable('v3.12.0-r1', '3.12.0')).toBe(true);
+    expect(isPanelUpdateAvailable('v3.12.0', '3.12.0-r1')).toBe(false);
+    expect(isPanelUpdateAvailable('v3.12.0-r10', '3.12.0-r2')).toBe(true);
+    expect(isPanelUpdateAvailable('v3.12.0-r2', '3.12.0-r10')).toBe(false);
+    expect(isPanelUpdateAvailable('v3.13.0-r1', '3.12.0-r10')).toBe(true);
+  });
+
   it('never flags when a version is unknown', () => {
     expect(isPanelUpdateAvailable('', '2.6.4')).toBe(false);
     expect(isPanelUpdateAvailable('2.6.5', '')).toBe(false);
@@ -43,6 +51,7 @@ describe('formatPanelVersion', () => {
   it('adds a single v prefix to bare semantic versions', () => {
     expect(formatPanelVersion('3.4.0')).toBe('v3.4.0');
     expect(formatPanelVersion('2.6.5')).toBe('v2.6.5');
+    expect(formatPanelVersion('3.12.0-r1')).toBe('v3.12.0-r1');
   });
 
   it('does not double up the v on already-prefixed tags', () => {
