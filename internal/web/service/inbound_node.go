@@ -142,15 +142,26 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	if err := db.Model(model.Inbound{}).Where("node_id = ?", nodeID).Find(&inbounds).Error; err != nil {
 		return err
 	}
+	leafProxyIDs := make(map[int][]int)
+	if n.Guid != "" {
+		var bindings []model.RemoteBandwidthProxyBinding
+		if err := db.Select("inbound_id", "remote_inbound_id").
+			Where("node_id = ? AND origin_guid = ?", nodeID, n.Guid).Find(&bindings).Error; err != nil {
+			return err
+		}
+		for _, binding := range bindings {
+			leafProxyIDs[binding.InboundID] = append(leafProxyIDs[binding.InboundID], binding.RemoteInboundID)
+		}
+	}
 	remoteInbounds, err := rt.ListInboundOptions(ctx)
 	if err != nil {
 		return err
 	}
-	remoteTags := make([]string, 0, len(remoteInbounds))
-	remoteTagSet := make(map[string]struct{}, len(remoteTags))
+	remoteTagSet := make(map[string]struct{}, len(remoteInbounds))
+	remoteTagsByID := make(map[int]string, len(remoteInbounds))
 	for _, remoteIb := range remoteInbounds {
-		remoteTags = append(remoteTags, remoteIb.Tag)
 		remoteTagSet[remoteIb.Tag] = struct{}{}
+		remoteTagsByID[remoteIb.Id] = remoteIb.Tag
 	}
 	prefix := nodeTagPrefix(&nodeID)
 	desiredTags := make(map[string]struct{}, len(inbounds)*2)
@@ -170,6 +181,16 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 				desiredTags[prefix+ib.Tag] = struct{}{}
 				if _, ok := remoteTagSet[prefix+ib.Tag]; ok {
 					existsOnNode = true
+				}
+			}
+		}
+		ids := leafProxyIDs[ib.Id]
+		leafOwnedProxy := len(ids) != 0 && ib.OriginNodeGuid == n.Guid &&
+			(ib.Protocol == model.Mixed || ib.Protocol == model.HTTP)
+		if leafOwnedProxy {
+			for _, id := range ids {
+				if tag, ok := remoteTagsByID[id]; ok {
+					desiredTags[tag] = struct{}{}
 				}
 			}
 		}
@@ -204,6 +225,11 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 				continue
 			}
 		}
+		if leafOwnedProxy {
+			// A dirty node suspends policy activation without transferring
+			// ownership. The mirror lacks leaf client IDs and cannot recreate it.
+			continue
+		}
 		if _, err := rt.ReconcileInbound(ctx, runtimeIb, existsOnNode); err != nil {
 			errs = append(errs, fmt.Errorf("reconcile inbound %q: %w", ib.Tag, err))
 		}
@@ -218,7 +244,8 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	// delete them from the node. Only a selected tag missing locally (the
 	// panel deleted it while the node was unreachable) may be swept.
 	selected := nodeSelectedTagSet(n)
-	for _, tag := range remoteTags {
+	for _, remoteIb := range remoteInbounds {
+		tag := remoteIb.Tag
 		if _, want := desiredTags[tag]; want {
 			continue
 		}

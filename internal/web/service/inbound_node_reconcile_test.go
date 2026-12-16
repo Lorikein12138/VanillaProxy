@@ -253,6 +253,70 @@ func TestReconcileNode_ContinuesPastFailedInbound(t *testing.T) {
 	}
 }
 
+func TestReconcileNodePreservesLeafOwnedMixed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tag  string
+		id   int
+	}{
+		{name: "same tag", tag: "leaf-mixed", id: 51},
+		{name: "renamed", tag: "leaf-mixed-renamed", id: 51},
+		{name: "recreated and renamed", tag: "leaf-mixed-recreated", id: 53},
+		{name: "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupConflictDB(t)
+			var mutations []string
+			var mu sync.Mutex
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				var data any
+				if r.URL.Path == "/panel/api/inbounds/list" {
+					inbounds := []runtime.RemoteInboundOption{{Id: 52, Tag: "native", Port: 443, Protocol: model.VLESS}}
+					if tc.tag != "" {
+						inbounds = append(inbounds, runtime.RemoteInboundOption{Id: tc.id, Tag: tc.tag, Port: 1080, Protocol: model.Mixed})
+					}
+					data = inbounds
+				} else {
+					mu.Lock()
+					mutations = append(mutations, r.URL.Path)
+					mu.Unlock()
+					if r.URL.Path != "/panel/api/inbounds/update/52" {
+						_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "msg": "proxy bandwidth client bindings must be edited on their local panel"})
+						return
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "obj": data})
+			}))
+			t.Cleanup(server.Close)
+			node := reconcileTestNode(t, server, "leaf-node", "all", nil)
+			node.Guid, node.ConfigDirty = "leaf-guid", true
+			seedInboundConflictNode(t, "native", "", 443, model.VLESS, `{"network":"tcp"}`, `{"clients":[]}`, &node.Id)
+			mixed := model.Inbound{
+				Tag: "leaf-mixed", Port: 1080, Protocol: model.Mixed, Enable: true,
+				NodeID: &node.Id, OriginNodeGuid: node.Guid,
+				Settings: `{"auth":"password","accounts":[{"user":"proxy","pass":"test-password"}]}`,
+			}
+			db := database.GetDB()
+			if err := db.Create(&mixed).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&model.RemoteBandwidthProxyBinding{
+				NodeID: node.Id, OriginGUID: node.Guid, InboundID: mixed.Id, RemoteInboundID: 51,
+				Bindings: "[]", PolicyActive: false,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			err := (&InboundService{}).ReconcileNode(t.Context(), runtime.NewRemote(node, nil), node)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || !slices.Equal(mutations, []string{"/panel/api/inbounds/update/52"}) {
+				t.Fatalf("reconcile error = %v, mutations = %v; want only the native inbound updated", err, mutations)
+			}
+		})
+	}
+}
+
 func TestReconcileNode_AdoptsCompatibleOriginInboundWithoutRemoteMutation(t *testing.T) {
 	setupConflictDB(t)
 
