@@ -174,7 +174,7 @@ func testSocksRelayAgainstRealXray(t *testing.T, bin string, requireBoundUDP boo
 	}
 	defer func() {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		_ = cmd.Wait()
 	}()
 	waitForPort(t, socksPort)
 
@@ -293,14 +293,9 @@ func testSocksRelayAgainstRealXray(t *testing.T, bin string, requireBoundUDP boo
 		t.Fatal("bound relay traffic skipped the bandwidth gate")
 	}
 
-	// Real per-peer stats attribution: stop xray so its log is complete, then
-	// look for both directions' counters keyed by the peer's real email --
-	// the exact proof Finding 3 established manually in Phase 0.
-	_ = cmd.Process.Kill()
-	_, _ = cmd.Process.Wait()
-	log := xrayLog.String()
 	wantUp := fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail)
 	wantDown := fmt.Sprintf("user>>>%s>>>traffic>>>downlink", wantEmail)
+	log := xrayLog.waitForCounters(wantUp, wantDown)
 	if !strings.Contains(log, wantUp) {
 		t.Errorf("xray log missing uplink stats counter %q\nfull log:\n%s", wantUp, log)
 	}
@@ -417,7 +412,7 @@ func TestManagerEnsureAutomaticallyWiresRelay(t *testing.T) {
 	}
 	defer func() {
 		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		_ = cmd.Wait()
 	}()
 	waitForPort(t, socksPort)
 
@@ -487,10 +482,8 @@ func TestManagerEnsureAutomaticallyWiresRelay(t *testing.T) {
 		t.Errorf("TCP echo = %q, want %q", buf, tcpMsg)
 	}
 
-	_ = cmd.Process.Kill()
-	_, _ = cmd.Process.Wait()
-	log := xrayLog.String()
 	wantUp := fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail)
+	log := xrayLog.waitForCounters(wantUp)
 	if !strings.Contains(log, wantUp) {
 		t.Errorf("xray log missing uplink stats counter %q (Manager.Ensure's automatic relay wiring may not be attributing traffic correctly)\nfull log:\n%s", wantUp, log)
 	}
@@ -602,6 +595,25 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.buf.Write(p)
+}
+
+// Xray logs asynchronously. Keep it alive until attribution reaches the log.
+func (s *syncBuffer) waitForCounters(counters ...string) string {
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		log := s.String()
+		complete := true
+		for _, counter := range counters {
+			if !strings.Contains(log, counter) {
+				complete = false
+				break
+			}
+		}
+		if complete || time.Now().After(deadline) {
+			return log
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func (s *syncBuffer) String() string {

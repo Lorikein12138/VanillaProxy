@@ -49,14 +49,25 @@ type panel struct {
 	logOut *os.File
 }
 
+// Panels bind after initialization and release their ports during restarts.
+// Keep each number unique across concurrent scenarios for the whole test run.
+var allocatedPorts sync.Map
+
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("free port: %v", err)
+	for range 32 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("free port: %v", err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		l.Close()
+		if _, used := allocatedPorts.LoadOrStore(port, struct{}{}); !used {
+			return port
+		}
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("could not allocate a unique panel port")
+	return 0
 }
 
 func (p *panel) env() []string {

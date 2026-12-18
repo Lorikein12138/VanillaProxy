@@ -17,6 +17,7 @@ import (
 // operation that must converge onto the node. Each subtest names its invariant.
 func TestNodeSync(t *testing.T) {
 	bin := panelBinary(t)
+	t.Parallel()
 	for _, scope := range []string{"admin", "node-sync"} {
 		t.Run("enrolled with "+scope+" token", func(t *testing.T) {
 			t.Parallel()
@@ -526,6 +527,7 @@ func enrollTrafficNode(t *testing.T, master, node *panel) {
 
 func TestNodeGlobalTrafficHeartbeatChain(t *testing.T) {
 	bin := panelBinary(t)
+	t.Parallel()
 	root := newPanel(t, bin, "traffic-root")
 	middle := newPanel(t, bin, "traffic-middle")
 	leaf := newPanel(t, bin, "traffic-leaf")
