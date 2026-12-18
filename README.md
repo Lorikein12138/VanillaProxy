@@ -75,7 +75,7 @@ docker compose logs 3xui
 
 ## 更新
 
-更新前请查看[发布说明](https://github.com/Lorikein12138/VanillaProxy/releases)，保留当前镜像和 Compose 配置，并备份数据库、证书及 ACME 数据。默认配置将这些数据保存在部署目录下的 `db/`、`cert/` 和 `acme/` 中。
+更新前请查看[镜像版本](https://hub.docker.com/r/lorikein12138/vanillaproxy/tags)，保留当前镜像和 Compose 配置，并备份数据库、证书及 ACME 数据。默认配置将这些数据保存在部署目录下的 `db/`、`cert/` 和 `acme/` 中。
 
 在原部署目录中执行以下命令。
 
@@ -85,7 +85,7 @@ docker compose up -d 3xui
 docker compose ps
 ```
 
-以上命令只更新主控容器。使用独立部署的远程节点时，请按发布说明同步更新节点，并在面板中确认节点在线、限速策略已生效。
+以上命令只更新主控容器。使用独立部署的远程节点时，请将节点同步更新至相同版本，并在面板中确认节点在线、限速策略已生效。
 
 ## 上游与许可
 
