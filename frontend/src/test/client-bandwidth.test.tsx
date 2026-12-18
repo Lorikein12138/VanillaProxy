@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { AntdRootConfig } from '@/i18n/AntdRootConfig';
 import ClientFormModal from '@/pages/clients/ClientFormModal';
+import ClientBandwidthFields from '@/pages/clients/ClientBandwidthFields';
 import { HttpUtil, Msg } from '@/utils';
 import { makeTestQueryClient, renderWithProviders } from './test-utils';
 
@@ -15,6 +16,7 @@ vi.mock('@/api/queries/useNodesQuery', () => ({
       { id: 11, guid: 'second', name: 'CN2GIA', transitive: true },
       { id: 12, name: 'TRANSFER' },
       { id: 20, name: 'Reattached node' },
+      { id: 21, name: 'CN2GIA-02' },
     ],
   }),
 }));
@@ -88,6 +90,37 @@ function renderCreate() {
 }
 describe('client bandwidth policy', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['create', undefined],
+    ['edit', ['node:21', 'node:20', 'local', 'node:12', 'node:10']],
+  ] as const)('shows physical nodes in subscription order during %s', (_mode, accountNodeKeys) => {
+    renderWithProviders(
+      <ClientBandwidthFields
+        policy={{ ...policy, accountNodeKeys: accountNodeKeys && [...accountNodeKeys] }}
+        inbounds={[
+          { id: 11, bandwidthNodeKey: 'node:21' },
+          { id: 9, bandwidthNodeKey: 'node:10' },
+          { id: 8, bandwidthNodeKey: 'node:10' },
+          { id: 7, bandwidthNodeKey: 'node:12' },
+          { id: 3, bandwidthNodeKey: 'node:21' },
+          { id: 1, bandwidthNodeKey: 'node:20' },
+        ]}
+        inboundIds={[3, 9, 8, 1]}
+        loading={false}
+        disabled={false}
+        onRetry={vi.fn()}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole('spinbutton').map((field) => field.id.split('-').at(-1))).toEqual([
+      'node:10',
+      ...(accountNodeKeys ? ['node:12'] : []),
+      'node:21',
+      'node:20',
+      ...(accountNodeKeys ? ['local'] : []),
+    ]);
+  });
 
   it('sends the new client and its bandwidth policy in a single save', async () => {
     const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(false));
