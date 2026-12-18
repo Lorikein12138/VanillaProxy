@@ -52,6 +52,25 @@ curl -sfLRO https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/down
 curl -sfLRO https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
 curl -sfLRo geoip_IR.dat https://github.com/chocolate4u/Iran-v2ray-rules/releases/latest/download/geoip.dat
 curl -sfLRo geosite_IR.dat https://github.com/chocolate4u/Iran-v2ray-rules/releases/latest/download/geosite.dat
-curl -sfLRo geoip_RU.dat https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat
-curl -sfLRo geosite_RU.dat https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat
+ru_releases=https://github.com/runetfreedom/russia-v2ray-rules-dat/releases
+for rule in geoip geosite; do
+    status=$(curl -sSLR --retry 3 -o "${rule}_RU.dat" -w '%{http_code}' "$ru_releases/latest/download/$rule.dat")
+    case "$status" in
+        200) test -s "${rule}_RU.dat" ;;
+        404)
+            # A release can become latest before its assets are attached.
+            # Replace both files together to avoid mixing rule versions.
+            echo "Missing $rule.dat in latest RU release, using verified release 202612180054" >&2
+            for asset in geoip geosite; do
+                curl -fsSLR --retry 3 -o "${asset}_RU.dat" "$ru_releases/download/202612180054/$asset.dat"
+            done
+            sha256sum -c - <<'EOF'
+3684766ecd83b36feec0ec31726c96fa9187ed7170e94c5859d561b35b485487  geoip_RU.dat
+70d6f8a30b8f73307b799c0380c46c6faa077bd9d7260d3986239b352f845b5b  geosite_RU.dat
+EOF
+            break
+            ;;
+        *) echo "Could not download RU $rule.dat (HTTP $status)" >&2; exit 1 ;;
+    esac
+done
 cd ../../
