@@ -29,12 +29,23 @@ export function getBandwidthNodeKeys(
   accountNodeKeys: string[] = [],
 ) {
   const inboundSet = new Set(inboundIds);
-  const nodeKeys = new Set(accountNodeKeys);
+  const selectedKeys = new Set<string>();
   for (const inbound of inbounds) {
     if (inboundSet.has(inbound.id) && inbound.bandwidthNodeKey) {
-      nodeKeys.add(inbound.bandwidthNodeKey);
+      selectedKeys.add(inbound.bandwidthNodeKey);
     }
   }
+  const accountOnlyKeys = new Set(accountNodeKeys.filter((key) => !selectedKeys.has(key)));
+  const nodeKeys = new Set<string>();
+  // Inbound options follow subscription order. Rank each physical node by its
+  // first selected inbound, or by its first known inbound for proxy-only nodes.
+  for (const inbound of inbounds) {
+    const key = inbound.bandwidthNodeKey;
+    if (key && (inboundSet.has(inbound.id) || accountOnlyKeys.has(key))) {
+      nodeKeys.add(key);
+    }
+  }
+  for (const key of accountNodeKeys) nodeKeys.add(key);
   return nodeKeys;
 }
 

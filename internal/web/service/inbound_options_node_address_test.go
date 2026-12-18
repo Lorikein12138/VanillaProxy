@@ -1,11 +1,37 @@
 package service
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+func TestGetInboundOptions_SubscriptionOrder(t *testing.T) {
+	setupConflictDB(t)
+	var ids []int
+	for i, order := range []int{3, 1, 2, 1} {
+		inbound := model.Inbound{UserId: 1, Tag: fmt.Sprintf("sort-%d", i), Port: 12000 + i, Protocol: model.VLESS, SubSortIndex: order}
+		if err := database.GetDB().Create(&inbound).Error; err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, inbound.Id)
+	}
+	options, err := (&InboundService{}).GetInboundOptions(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]int, 0, len(options))
+	for _, option := range options {
+		got = append(got, option.Id)
+	}
+	want := []int{ids[1], ids[3], ids[2], ids[0]}
+	if !slices.Equal(got, want) {
+		t.Fatalf("inbound order = %v, want %v", got, want)
+	}
+}
 
 // TestGetInboundOptions_NodeAddress verifies that a node-managed inbound carries
 // its hosting node's externally reachable address, while this panel's own
