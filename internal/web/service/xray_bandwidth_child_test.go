@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,7 +54,7 @@ func TestGeneratedBandwidthConfigStartsPrivateChild(t *testing.T) {
 	config.InboundConfigs[0].Port = apiPort
 	for _, inbound := range models {
 		inbound.Listen = "127.0.0.1"
-		if inbound.Tag == "ss2022-datagram" {
+		if inbound.Tag == "ss2022-datagram" || inbound.Protocol == model.Mixed {
 			inbound.Port = reserveUDP()
 		} else {
 			inbound.Port = reserveTCP()
@@ -308,6 +310,22 @@ func runGeneratedBandwidthChild(t *testing.T, config *xray.Config, bindings map[
 	}
 }
 
+func TestBandwidthChildDualPortReservation(t *testing.T) {
+	_, _, reserve := reserveBandwidthChildTestPorts(t)
+	port := reserve()
+	address := fmt.Sprintf("127.0.0.1:%d", port)
+	listener, err := net.Listen("tcp4", address)
+	if err == nil {
+		listener.Close()
+		t.Fatal("dual transport port was available to another TCP listener")
+	}
+	packet, err := net.ListenPacket("udp4", address)
+	if err == nil {
+		packet.Close()
+		t.Fatal("dual transport port was available to another UDP listener")
+	}
+}
+
 func reserveBandwidthChildTestPorts(t *testing.T) (release func(), reserveTCP func() int, reserveUDP func() int) {
 	t.Helper()
 	var sockets []io.Closer
@@ -327,12 +345,20 @@ func reserveBandwidthChildTestPorts(t *testing.T) (release func(), reserveTCP fu
 		return listener.Addr().(*net.TCPAddr).Port
 	}
 	reserveUDP = func() int {
-		listener, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+		// Datagram fixtures can also open a TCP listener on the same port.
+		for range 16 {
+			port := reserveTCP()
+			listener, err := net.ListenPacket("udp4", fmt.Sprintf("127.0.0.1:%d", port))
+			if err == nil {
+				sockets = append(sockets, listener)
+				return port
+			}
+			if !errors.Is(err, syscall.EADDRINUSE) {
+				t.Fatal(err)
+			}
 		}
-		sockets = append(sockets, listener)
-		return listener.LocalAddr().(*net.UDPAddr).Port
+		t.Fatal("no free TCP/UDP port after 16 attempts")
+		return 0
 	}
 	return release, reserveTCP, reserveUDP
 }

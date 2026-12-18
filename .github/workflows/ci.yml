@@ -25,7 +25,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Check whitespace
@@ -409,7 +409,12 @@ jobs:
             echo "A node synchronization test skipped." >&2
             exit 1
           fi
-          grep -q -- '^--- PASS: TestNodeSnapshotVersionCompatibility ' "$log"
+          for scenario in TestNodeSnapshotVersionCompatibility TestNodePanelRestartPreservesNodeAndMaster TestNodeSync TestNodeGlobalTrafficHeartbeatChain; do
+            if ! grep -q "^--- PASS: $scenario " "$log"; then
+              echo "Missing passing node scenario: $scenario" >&2
+              exit 1
+            fi
+          done
 
   # The core pinned in go.mod as a real child process, driven over its gRPC API.
   # A skip naming the binary means it was never handed over, so it fails the job.
@@ -585,7 +590,12 @@ jobs:
         # the panel ships are linted by the shellcheck step below.
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color -shellcheck=
       - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck --version
       - name: Check shell scripts
         run: |
           shellcheck --severity=style DockerInit.sh DockerEntrypoint.sh
