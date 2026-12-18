@@ -1,12 +1,12 @@
-name: Release
+name: Container Images
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*.*.*-r*']
   workflow_dispatch:
     inputs:
       version:
-        description: Published VanillaProxy release tag
+        description: Existing VanillaProxy version tag
         type: string
         required: true
 
@@ -19,8 +19,8 @@ defaults:
 
 jobs:
   publish-images:
-    name: Publish Release Images
-    if: github.event_name == 'release' || github.ref == 'refs/heads/master'
+    name: Publish Docker Hub and GHCR Images
+    if: (github.event_name == 'push' && github.event.created) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
@@ -29,20 +29,17 @@ jobs:
       contents: read
       packages: write
     env:
-      VERSION: ${{ inputs.version || github.event.release.tag_name }}
+      VERSION: ${{ inputs.version || github.ref_name }}
+      VERSION_PATTERN: '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-r[1-9][0-9]*$'
       HUB_IMAGE: docker.io/lorikein12138/vanillaproxy
       GHCR_IMAGE: ghcr.io/lorikein12138/vanillaproxy
     steps:
-      - name: Validate published release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Validate version tag
         run: |
-          if [[ ! $VERSION =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-r[1-9][0-9]*$ ]] || (( ${#VERSION} > 128 )); then
-            echo 'Expected a vX.Y.Z-rN release tag' >&2
+          if [[ ! $VERSION =~ $VERSION_PATTERN ]] || (( ${#VERSION} > 128 )); then
+            echo 'Expected a vX.Y.Z-rN version tag' >&2
             exit 1
           fi
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$VERSION" |
-            jq -e '.draft == false and .prerelease == false' > /dev/null
 
       - name: Check out release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,15 +50,17 @@ jobs:
 
       - name: Verify release source is on master
         id: source
-        env:
-          RELEASE_EVENT: ${{ github.event_name }}
         run: |
           sha=$(git rev-parse HEAD)
-          if [[ $RELEASE_EVENT == release && $sha != "$GITHUB_SHA" ]]; then
+          if [[ $GITHUB_EVENT_NAME == push && $sha != "$GITHUB_SHA" ]]; then
             echo 'Release tag differs from the triggering commit' >&2
             exit 1
           fi
           git merge-base --is-ancestor "$sha" refs/remotes/origin/master
+          if [[ "v$(cat internal/config/version)" != "$VERSION" ]]; then
+            echo 'Tag does not match internal/config/version' >&2
+            exit 1
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
@@ -82,7 +81,6 @@ jobs:
 
       - name: Build, publish and verify images
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ steps.source.outputs.sha }}
         run: |
           inspect_digest() {
@@ -139,7 +137,9 @@ jobs:
             fi
           done
 
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          # Rebuilding an older version must never move latest backwards.
+          latest=$(git tag --merged refs/remotes/origin/master --list 'v*-r*' |
+            grep -E "$VERSION_PATTERN" | sort -V | tail -n 1)
           if [[ $latest == "$VERSION" ]]; then
             for image in "$HUB_IMAGE" "$GHCR_IMAGE"; do
               docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image@$digest"
