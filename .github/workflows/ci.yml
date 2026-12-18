@@ -16,6 +16,29 @@ defaults:
   run:
     shell: bash
 
+env:
+  REQUIRED_BANDWIDTH_TESTS: |-
+    internal/bandwidthruntime/TestTwoNodesShareClientCapOverTLS
+    internal/bandwidthruntime/TestAutomaticCapacityKeepsConfirmedLeasesOverTLS
+    internal/bandwidthruntime/TestExplicitUnlimitedRevokesAliasedLeasesOverTLS
+    internal/bandwidthruntime/TestPanelConfigRejectsLegacyPolicy
+    internal/web/service/TestClientBandwidthPruneRetiredNode
+    internal/web/service/TestClientBandwidthPruneRejectsReplacedNodeIdentity
+    internal/web/service/TestClientBandwidthExplicitTotalPersists
+    internal/web/service/TestCreateClientBandwidthPolicy
+    internal/web/service/TestBandwidthCapacityRollsBackAdminWrites
+    internal/web/service/TestBandwidthCapacityRollsBackWireguardBindingEnable
+    internal/web/service/TestBandwidthCapacityRejectsCrossPeerDetach
+    internal/web/service/TestBandwidthCapacityRollsBackRemoteLinkRepairAndTraffic
+    internal/web/service/TestClientWritesRequireVisionOnlyForManagedEncryptedVLESS
+    internal/web/service/TestSetRemoteTraffic_JustPushedPreservesClientFlowAndCountsUsage
+    internal/xraybandwidthcore/TestManagedHysteriaMetersUDP
+    internal/xraybandwidthchild/TestPatchedWireGuardEnablesGateOnNativeInbound
+    internal/xraybandwidthchild/TestPatchedMASQUECONNECTIPMetersLoopback
+    internal/xraybandwidthchild/TestGeneratedMixedBandwidthOverLoopback
+    internal/xraybandwidthchild/TestNativeGRPCStartReturnsBindErrorAndCloseReleasesPort
+    internal/xraybandwidthcore/TestManagedVLESSREALITYVisionEncryptionMetersBothDirections
+
 jobs:
   ci-required:
     name: Repository Checks
@@ -40,6 +63,8 @@ jobs:
 
   go-test:
     name: Backend Tests
+    outputs:
+      passed: ${{ steps.backend.outputs.passed }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -53,10 +78,28 @@ jobs:
       - name: Prepare embedded asset directory
         run: make dist-stub
       - name: Test
+        id: backend
         run: |
           go list ./... | grep -v '/frontend/node_modules/' > "$RUNNER_TEMP/go-packages.txt"
           mapfile -t go_packages < "$RUNNER_TEMP/go-packages.txt"
-          sh scripts/build-patched-xray.sh test -shuffle=on -count=1 "${go_packages[@]}"
+          events="$RUNNER_TEMP/backend.jsonl"
+          if ! sh scripts/build-patched-xray.sh test -json -shuffle=on -count=1 "${go_packages[@]}" > "$events"; then
+            jq -j 'select(.Output) | .Output' "$events"
+            exit 1
+          fi
+          jq -r 'select(.Action == "pass" and .Test == null) | [.Package, .Elapsed] | @tsv' "$events"
+          # Export only top-level passes, never test output or subtest parameters.
+          {
+            echo 'passed<<EOF'
+            jq -nr --arg required "$REQUIRED_BANDWIDTH_TESTS" '($required | split("\n")) as $tests
+              | inputs
+              | select(.Action == "pass" and .Test != null)
+              | select(.Test | contains("/") | not)
+              | (.Package | ltrimstr("github.com/mhsanaei/3x-ui/v3/")) as $pkg
+              | ($pkg + "/" + .Test) as $name
+              | select($tests | index($name)) | $name' "$events"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
 
   postgres-durable-first:
     name: PostgreSQL Integration Tests
@@ -374,8 +417,8 @@ jobs:
         run: make dist-stub
       - name: Race + shuffle
         run: |
-          go list ./... | grep -v '/frontend/node_modules/' > "$RUNNER_TEMP/go-packages.txt"
-          # internal/web/service runs ~10x slower under -race and overruns the 10m default.
+          # Schedule the longest package first. Go deduplicates overlapping patterns.
+          go list ./internal/web/service ./... | grep -v '/frontend/node_modules/' > "$RUNNER_TEMP/go-packages.txt"
           mapfile -t go_packages < "$RUNNER_TEMP/go-packages.txt"
           sh scripts/build-patched-xray.sh test -race -shuffle=on -count=1 -timeout 25m "${go_packages[@]}"
 
@@ -439,73 +482,25 @@ jobs:
             exit 1
           fi
           grep -q -- '^--- PASS: TestXrayAPI_E2E ' "$log"
-      - name: Test patched Xray integrations
-        run: |
-          tests=(
-            TestPatchedWireGuardEnablesGateOnNativeInbound
-            TestPatchedMASQUECONNECTIPMetersLoopback
-            TestGeneratedMixedBandwidthOverLoopback
-            TestNativeGRPCStartReturnsBindErrorAndCloseReleasesPort
-            TestManagedVLESSREALITYVisionEncryptionMetersBothDirections
-          )
-          pattern=$(IFS='|'; echo "${tests[*]}")
-          log="$RUNNER_TEMP/patched-xray-tests.log"
-          sh scripts/build-patched-xray.sh test -count=1 -v \
-            ./internal/xraybandwidthchild ./internal/xraybandwidthcore -run "^(${pattern})$" \
-            | tee "$log"
-          for test_name in "${tests[@]}"; do
-            passed=$(grep -c -- "^--- PASS: ${test_name} " "$log" || true)
-            if [[ "$passed" -ne 1 ]]; then
-              echo "Expected one pass for $test_name, got $passed." >&2
-              exit 1
-            fi
-          done
+          grep -q -- '^--- PASS: TestVlessInvalidCandidateKeepsHealthyCore ' "$log"
 
   bandwidth-regression:
     name: Bandwidth Regression Tests
+    needs: go-test
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
-      - name: Prepare embedded asset directory
-        run: make dist-stub
-      - name: Test managed bandwidth and usage
+      - name: Verify bandwidth and patched Xray coverage
+        env:
+          PASSED: ${{ needs.go-test.outputs.passed }}
         run: |
-          tests=(
-            TestTwoNodesShareClientCapOverTLS
-            TestAutomaticCapacityKeepsConfirmedLeasesOverTLS
-            TestExplicitUnlimitedRevokesAliasedLeasesOverTLS
-            TestPanelConfigRejectsLegacyPolicy
-            TestClientBandwidthPruneRetiredNode
-            TestClientBandwidthPruneRejectsReplacedNodeIdentity
-            TestClientBandwidthExplicitTotalPersists
-            TestCreateClientBandwidthPolicy
-            TestBandwidthCapacityRollsBackAdminWrites
-            TestBandwidthCapacityRollsBackWireguardBindingEnable
-            TestBandwidthCapacityRejectsCrossPeerDetach
-            TestBandwidthCapacityRollsBackRemoteLinkRepairAndTraffic
-            TestClientWritesRequireVisionOnlyForManagedEncryptedVLESS
-            TestSetRemoteTraffic_JustPushedPreservesClientFlowAndCountsUsage
-            TestManagedHysteriaMetersUDP
-          )
-          pattern=$(IFS='|'; echo "${tests[*]}")
-          log="$RUNNER_TEMP/bandwidth-regression.log"
-          sh scripts/build-patched-xray.sh test -count=1 -v \
-            ./internal/bandwidthruntime ./internal/web/service ./internal/xraybandwidthcore -run "^(${pattern})$" \
-            | tee "$log"
-          for test_name in "${tests[@]}"; do
-            passed=$(grep -c -- "^--- PASS: ${test_name} " "$log" || true)
+          while read -r test_name; do
+            passed=$(grep -Fxc "$test_name" <<< "$PASSED" || true)
             if [[ "$passed" -ne 1 ]]; then
-              echo "Expected one pass for $test_name, got $passed." >&2
+              echo "Expected one pass for $test_name, got $passed" >&2
               exit 1
             fi
-          done
+          done <<< "$REQUIRED_BANDWIDTH_TESTS"
 
   mtproto-integration:
     name: MTProto Integration Tests
@@ -618,6 +613,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Audit production dependencies
+        run: npm run audit
       - name: Install
         run: npm ci
       - name: Lint
@@ -642,20 +639,3 @@ jobs:
           trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
           curl --retry 30 --retry-connrefused --retry-delay 1 --retry-max-time 45 -fsS http://127.0.0.1:6006/iframe.html > /dev/null
           node tools/check-inbound-keyboard.mjs http://127.0.0.1:6006
-
-  frontend-audit:
-    name: Frontend Dependency Audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Audit production dependencies
-        run: npm run audit
-        working-directory: frontend

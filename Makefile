@@ -68,10 +68,14 @@ node-e2e: dist-stub ## Master+node sync end to end with two real panel processes
 .PHONY: xray-e2e
 # The core pinned in go.mod as a real child process; test-go only runs these as skips.
 XRAY_E2E_BIN = $(CURDIR)/.cache/xray-e2e/xray$(shell go env GOEXE)
-XRAY_E2E_PKGS = $(shell grep -rl --include='*_test.go' 'Getenv("XRAY_E2E_BINARY")' internal | xargs -n1 dirname | sort -u | sed 's|^|./|')
+# Include callers of the shared real-core helpers as well as direct consumers.
+XRAY_E2E_FILES = $(shell grep -rlE --include='*_test.go' 'XRAY_E2E_BINARY|startBalancerTestXray|startE2ECore' internal)
+XRAY_E2E_PKGS = $(sort $(dir $(XRAY_E2E_FILES)))
+XRAY_E2E_TESTS = $(shell sed -nE 's/^func (Test[A-Za-z0-9_]+).*/\1/p' $(XRAY_E2E_FILES) | paste -sd '|' -)
 xray-e2e: dist-stub ## Real-core tests against the xray-core pinned in go.mod
+	@test -n "$(XRAY_E2E_FILES)" && test -n "$(XRAY_E2E_TESTS)"
 	$(PATCHED_XRAY_GO) build -o "$(XRAY_E2E_BIN)" github.com/xtls/xray-core/main
-	XRAY_E2E_BINARY="$(XRAY_E2E_BIN)" $(PATCHED_XRAY_GO) test -count=1 -timeout 20m -v $(XRAY_E2E_PKGS)
+	XRAY_E2E_BINARY="$(XRAY_E2E_BIN)" $(PATCHED_XRAY_GO) test -count=1 -timeout 20m -v -run '^($(XRAY_E2E_TESTS))$$' $(addprefix ./,$(XRAY_E2E_PKGS))
 
 .PHONY: test-fe
 test-fe: ## Frontend tests (vitest)
