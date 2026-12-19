@@ -91,6 +91,10 @@ func NewPoller(authority *bandwidthlease.Authority, targets []RootTarget, limits
 // receipt or reservation expiry. Losing a response keeps earlier grants queued
 // for retry without extending them.
 func (p *Poller) Poll(ctx context.Context, nodeID string) error {
+	return p.poll(ctx, nodeID, false)
+}
+
+func (p *Poller) poll(ctx context.Context, nodeID string, accelerate bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -115,6 +119,26 @@ func (p *Poller) Poll(ctx context.Context, nodeID string) error {
 			return errors.Join(policyErr, exchangeErr)
 		}
 	}
+	previous := make(map[string]string, len(peer.grants))
+	for _, grant := range peer.grants {
+		if grant.BitsPerSecond > 0 {
+			previous[grant.Challenge.ClientID] = grant.Challenge.IncarnationID
+		}
+	}
+	err := p.exchange(ctx, nodeID, peer, target)
+	if accelerate && ctx.Err() == nil {
+		for _, grant := range peer.grants {
+			if grant.BitsPerSecond > 0 && previous[grant.Challenge.ClientID] != grant.Challenge.IncarnationID {
+				// A strictly bounded second exchange delivers cold grants without
+				// another inventory read or an entire polling interval of delay.
+				return errors.Join(err, p.exchange(ctx, nodeID, peer, target))
+			}
+		}
+	}
+	return err
+}
+
+func (p *Poller) exchange(ctx context.Context, nodeID string, peer *rootPeer, target bandwidthexchange.Target) error {
 	// Drop grants for clients withdrawn since the previous poll. Reservations
 	// stay intact. The node continues enforcing any delivered lease until expiry.
 	forward := make([]bandwidthlease.Grant, 0, len(peer.grants))
@@ -292,7 +316,7 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(n
 			ticks := time.NewTicker(interval)
 			defer ticks.Stop()
 			for ctx.Err() == nil {
-				if err := p.Poll(ctx, nodeID); err != nil && ctx.Err() == nil && onError != nil {
+				if err := p.poll(ctx, nodeID, true); err != nil && ctx.Err() == nil && onError != nil {
 					onError(nodeID, err)
 				}
 				select {

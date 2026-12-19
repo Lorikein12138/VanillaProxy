@@ -371,3 +371,17 @@ func TestAutomaticAuthorityDoesNotFollowRedirectOrSendToUntrustedPeer(t *testing
 		t.Fatalf("expected one verified initial request only, got initial=%d redirected=%d", initialRequests.Load(), redirectRequests.Load())
 	}
 }
+
+func TestPolicyCandidateRejectsAmbiguousCanonicalID(t *testing.T) {
+	account := func(email string) enrolledAccount {
+		return enrolledAccount{account: bandwidthexchange.PolicyAccount{
+			Email: email, ClientID: sharedClient, RequestedBitsPerSecond: 100,
+			VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", email),
+		}}
+	}
+	target := bandwidthexchange.Target{NodeID: nodeA, Generation: testGeneration}
+	_, err := makePolicyCandidate(target, map[int]enrolledAccount{1: account("a@example.test"), 2: account("b@example.test")})
+	if err == nil {
+		t.Fatal("ambiguous canonical ID was accepted")
+	}
+}

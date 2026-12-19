@@ -97,6 +97,7 @@ type acknowledgedBandwidthPolicy struct {
 	emailIDs        map[string]int
 	readyEmails     map[string]struct{}
 	clientIDs       map[string]struct{}
+	canonicalIDs    map[string]int
 	uncertain       map[int]struct{}
 	uncertainEmails map[string]struct{}
 	current         bool
@@ -282,11 +283,12 @@ func policyPeerAccounts(nodeID string, desired map[int]automaticEnrollment) map[
 }
 
 type policyCandidate struct {
-	snapshot  bandwidthexchange.PolicySnapshot
-	data      []byte
-	usage     bandwidthexchange.PolicyCapacityUsage
-	emailIDs  map[string]int
-	clientIDs map[string]struct{}
+	snapshot     bandwidthexchange.PolicySnapshot
+	data         []byte
+	usage        bandwidthexchange.PolicyCapacityUsage
+	emailIDs     map[string]int
+	clientIDs    map[string]struct{}
+	canonicalIDs map[string]int
 }
 
 func makePolicyCandidate(target bandwidthexchange.Target, accounts map[int]enrolledAccount) (policyCandidate, error) {
@@ -295,13 +297,18 @@ func makePolicyCandidate(target bandwidthexchange.Target, accounts map[int]enrol
 			NodeID: target.NodeID, Generation: target.Generation,
 			Accounts: make([]bandwidthexchange.PolicyAccount, 0, len(accounts)),
 		},
-		emailIDs:  make(map[string]int, len(accounts)),
-		clientIDs: make(map[string]struct{}, len(accounts)),
+		emailIDs:     make(map[string]int, len(accounts)),
+		clientIDs:    make(map[string]struct{}, len(accounts)),
+		canonicalIDs: make(map[string]int, len(accounts)),
 	}
 	for id, account := range accounts {
 		candidate.emailIDs[account.account.Email] = id
 		candidate.snapshot.Accounts = append(candidate.snapshot.Accounts, account.account)
 		if account.account.ClientID != "" {
+			if _, duplicate := candidate.canonicalIDs[account.account.ClientID]; duplicate {
+				return policyCandidate{}, errors.New("ambiguous canonical bandwidth account")
+			}
+			candidate.canonicalIDs[account.account.ClientID] = id
 			candidate.clientIDs[account.account.ClientID] = struct{}{}
 		}
 	}
@@ -374,7 +381,7 @@ func (a *automaticAuthority) publish(ctx context.Context, target bandwidthexchan
 	a.mu.Lock()
 	a.ack[target.NodeID] = acknowledgedBandwidthPolicy{
 		accounts: accounts, emailIDs: candidate.emailIDs, readyEmails: ready,
-		clientIDs: candidate.clientIDs, current: true, degraded: degraded, appliedAt: time.Now(),
+		clientIDs: candidate.clientIDs, canonicalIDs: candidate.canonicalIDs, current: true, degraded: degraded, appliedAt: time.Now(),
 	}
 	a.mu.Unlock()
 	if !degraded {
@@ -525,12 +532,12 @@ func (a *automaticAuthority) resolveLimits(ctx context.Context, nodeID, generati
 	if !ack.current {
 		return bandwidthlease.Limits{}, false
 	}
-	for id, account := range ack.accounts {
-		if account.account.ClientID == clientID {
-			plan, exists := a.desired[id]
-			eligible := exists && a.confirmed(id, plan, false)
-			return account.limits, eligible
-		}
+	id, indexed := ack.canonicalIDs[clientID]
+	if !indexed {
+		return bandwidthlease.Limits{}, false
 	}
-	return bandwidthlease.Limits{}, false
+	account := ack.accounts[id]
+	plan, exists := a.desired[id]
+	eligible := exists && a.confirmed(id, plan, false)
+	return account.limits, eligible
 }

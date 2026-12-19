@@ -493,3 +493,176 @@ func TestPollerReplacesCompleteDemandAndDropsStalePeers(t *testing.T) {
 		t.Fatalf("zero demand still counts towards demand: %v", got)
 	}
 }
+
+func TestColdPermitCompletesDuringFirstRunPoll(t *testing.T) {
+	peers, poller := startTestBandwidthPeers(t, map[string]int64{sharedClient: 100 * mbps}, func(_ context.Context, _, _, _ string) (bandwidthlease.Limits, bool) {
+		return bandwidthlease.Limits{TotalBitsPerSecond: 100 * mbps}, true
+	}, nodeA)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	completed := peers[0].startPermit(t, ctx, sharedClient)
+	stopped := make(chan error, 1)
+	go func() { stopped <- poller.Run(ctx, 10*time.Second, nil) }()
+	defer func() { cancel(); <-stopped }()
+	waitTestPermit(t, ctx, completed)
+	if rate := peers[0].currentRate(sharedClient); rate == 0 || rate > 100*mbps {
+		t.Fatalf("initial rate = %d", rate)
+	}
+}
+
+type countColdExchanges struct {
+	http.RoundTripper
+	count     int
+	discardAt int
+}
+
+func (transport *countColdExchanges) RoundTrip(req *http.Request) (*http.Response, error) {
+	transport.count++
+	if transport.count == transport.discardAt {
+		return (discardExchangeResponse{transport.RoundTripper}).RoundTrip(req)
+	}
+	return transport.RoundTripper.RoundTrip(req)
+}
+
+func TestColdPollRetriesLostReceiptWithoutExtraSteadyExchange(t *testing.T) {
+	peers, poller := startTestBandwidthPeers(t, map[string]int64{sharedClient: 100 * mbps}, func(_ context.Context, _, _, _ string) (bandwidthlease.Limits, bool) {
+		return bandwidthlease.Limits{TotalBitsPerSecond: 100 * mbps}, true
+	}, nodeA)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := poller.peers[nodeA].config.Client
+	transport := &countColdExchanges{RoundTripper: client.Transport, discardAt: 2}
+	client.Transport = transport
+	completed := peers[0].startPermit(t, ctx, sharedClient)
+	if err := poller.poll(ctx, nodeA, true); !errors.Is(err, errDiscardedExchangeResponse) {
+		t.Fatalf("first poll = %v", err)
+	}
+	waitTestPermit(t, ctx, completed)
+	if transport.count != 2 || len(poller.peers[nodeA].grants) != 1 {
+		t.Fatalf("cold exchange count = %d, queued grants = %d", transport.count, len(poller.peers[nodeA].grants))
+	}
+	if err := poller.poll(ctx, nodeA, true); err != nil {
+		t.Fatal(err)
+	}
+	if transport.count != 3 {
+		t.Fatalf("steady retry performed %d exchanges, want 3 total", transport.count)
+	}
+}
+
+func TestColdConcurrentTwoNodesShareCapOverTLS(t *testing.T) {
+	const totalCap = 100 * mbps
+	const nodeCap = 60 * mbps
+	peers, poller := startTestBandwidthPeers(t, map[string]int64{sharedClient: nodeCap}, func(_ context.Context, _, _, _ string) (bandwidthlease.Limits, bool) {
+		return bandwidthlease.Limits{TotalBitsPerSecond: totalCap, NodeBitsPerSecond: nodeCap}, true
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var permits []<-chan error
+	for _, peer := range peers {
+		permits = append(permits, peer.startPermit(t, ctx, sharedClient))
+	}
+	start := make(chan struct{})
+	finished := make(chan error, len(peers))
+	for _, peer := range peers {
+		go func() {
+			<-start
+			finished <- poller.poll(ctx, peer.id, true)
+		}()
+	}
+	close(start)
+	for range peers {
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sum int64
+	for i, peer := range peers {
+		waitTestPermit(t, ctx, permits[i])
+		rate := peer.currentRate(sharedClient)
+		if rate <= 0 || rate > nodeCap {
+			t.Fatalf("node %s cold grant %d outside (0, %d]", peer.id, rate, nodeCap)
+		}
+		sum += rate
+	}
+	if sum > totalCap {
+		t.Fatalf("concurrent cold grants = %d, total cap %d", sum, totalCap)
+	}
+}
+
+func TestColdFastExchangeRechecksWithdrawnEligibility(t *testing.T) {
+	var resolves int
+	peers, poller := startTestBandwidthPeers(t, map[string]int64{sharedClient: 100 * mbps}, func(_ context.Context, _, _, _ string) (bandwidthlease.Limits, bool) {
+		resolves++
+		// The first demand is eligible, but its newly issued grant must be
+		// checked again just before forwarding on the fast exchange.
+		return bandwidthlease.Limits{TotalBitsPerSecond: 100 * mbps}, resolves == 1
+	}, nodeA)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := poller.peers[nodeA].config.Client
+	transport := &countColdExchanges{RoundTripper: client.Transport}
+	client.Transport = transport
+	permit := peers[0].startPermit(t, ctx, sharedClient)
+	if err := poller.poll(ctx, nodeA, true); err != nil {
+		t.Fatal(err)
+	}
+	if transport.count != 2 || resolves < 2 {
+		t.Fatalf("fast exchange was not exercised: requests=%d resolutions=%d", transport.count, resolves)
+	}
+	if rate := peers[0].currentRate(sharedClient); rate != 0 {
+		t.Fatalf("withdrawn account received fast grant: %d", rate)
+	}
+	select {
+	case err := <-permit:
+		if err == nil {
+			t.Fatal("withdrawn account obtained permit")
+		}
+	default:
+	}
+}
+
+func TestColdFastExchangeCancellationKeepsGrantForRetry(t *testing.T) {
+	const cap = 100 * mbps
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pollCtx, cancelPoll := context.WithCancel(ctx)
+	defer cancelPoll()
+	var resolves int
+	peers, poller := startTestBandwidthPeers(t, map[string]int64{sharedClient: cap}, func(_ context.Context, _, _, _ string) (bandwidthlease.Limits, bool) {
+		resolves++
+		if resolves == 2 {
+			// The first exchange already returned its demand and the authority
+			// issued a grant. Withdraw the poll before its second request sends it.
+			cancelPoll()
+		}
+		return bandwidthlease.Limits{TotalBitsPerSecond: cap}, true
+	}, nodeA)
+	peer := peers[0]
+	permit := peer.startPermit(t, ctx, sharedClient)
+	if err := poller.poll(pollCtx, nodeA, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled fast poll = %v", err)
+	}
+	queued := poller.peers[nodeA].grants
+	if resolves != 2 || len(queued) != 1 || queued[0].BitsPerSecond != cap {
+		t.Fatalf("fast poll did not retain its exact grant: resolves=%d, queued=%+v", resolves, queued)
+	}
+	grant := queued[0]
+	if rate := peer.currentRate(sharedClient); rate != 0 {
+		t.Fatalf("canceled fast poll applied grant: %d", rate)
+	}
+	// A canceled request does not free the prior reservation: the authority
+	// cannot assign this capacity to another incarnation until a valid receipt
+	// or expiry. A retry can still deliver the original grant.
+	competing := bandwidthlease.Challenge{ClientID: sharedClient, NodeID: nodeB, IncarnationID: "competing", Nonce: "first", Sequence: 1}
+	other, err := poller.authority.Issue(competing, cap, bandwidthlease.Limits{TotalBitsPerSecond: cap})
+	if err != nil || other.BitsPerSecond != 0 {
+		t.Fatalf("canceled poll exposed reserved capacity: %+v, %v", other, err)
+	}
+	if err := poller.poll(ctx, nodeA, true); err != nil {
+		t.Fatal(err)
+	}
+	waitTestPermit(t, ctx, permit)
+	if current, ok := peer.node.leases.Current(sharedClient); !ok || current != grant {
+		t.Fatalf("retry did not apply original reservation: %+v, %v", current, ok)
+	}
+}

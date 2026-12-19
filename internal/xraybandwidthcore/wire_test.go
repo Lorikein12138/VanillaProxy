@@ -87,7 +87,7 @@ func TestVLESSAndHysteria2ShareTCPBudget(t *testing.T) {
 	vlessClient := newClient(vlessConfig)
 	hysteriaClient := newClient(hysteriaConfig)
 
-	exchange := func(t *testing.T, client *core.Instance, blocked bool) {
+	exchange := func(t *testing.T, client *core.Instance, blocked bool, awaitOtherUpload func(context.Context) bool) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -134,14 +134,24 @@ func TestVLESSAndHysteria2ShareTCPBudget(t *testing.T) {
 		if err != nil || string(upload) != request {
 			t.Fatalf("target read %q with error %v, want %q", upload[:n], err, request)
 		}
-		if left, _ := balance(); left != len(response) {
-			t.Fatalf("after upload, remaining=%d, want %d", left, len(response))
+		if awaitOtherUpload == nil {
+			if left, _ := balance(); left != len(response) {
+				t.Fatalf("after upload, remaining=%d, want %d", left, len(response))
+			}
+		} else if !awaitOtherUpload(ctx) {
+			t.Fatal("other protocol did not upload before deadline")
 		}
 		if _, err := io.WriteString(backend, response); err != nil {
 			t.Fatalf("write download: %v", err)
 		}
 		download := make([]byte, len(response))
 		n, err = io.ReadFull(conn, download)
+		if awaitOtherUpload != nil {
+			if n != 0 || err == nil || ctx.Err() != nil {
+				t.Fatalf("concurrent client received %d denied download bytes with error %v", n, err)
+			}
+			return
+		}
 		if err != nil || string(download) != response {
 			t.Fatalf("client read %q with error %v, want %q", download[:n], err, response)
 		}
@@ -150,21 +160,64 @@ func TestVLESSAndHysteria2ShareTCPBudget(t *testing.T) {
 		}
 	}
 	if !t.Run("VLESS charges both directions", func(t *testing.T) {
-		exchange(t, vlessClient, false)
+		exchange(t, vlessClient, false, nil)
 	}) {
 		return
 	}
 	if !t.Run("Hysteria2 is denied on the same exhausted account", func(t *testing.T) {
-		exchange(t, hysteriaClient, true)
+		exchange(t, hysteriaClient, true, nil)
 	}) {
 		return
 	}
 	mu.Lock()
 	remaining = budget
 	mu.Unlock()
-	t.Run("Hysteria2 charges both directions after refill", func(t *testing.T) {
-		exchange(t, hysteriaClient, false)
-	})
+	if !t.Run("Hysteria2 charges both directions after refill", func(t *testing.T) {
+		exchange(t, hysteriaClient, false, nil)
+	}) {
+		return
+	}
+
+	// Both real proxy protocols now upload simultaneously. Give their shared
+	// account exactly two uploads' worth of bytes, leaving no download budget.
+	mu.Lock()
+	remaining, denials = 2*len(request), 0
+	mu.Unlock()
+	var arrivals int
+	bothUploaded := make(chan struct{})
+	awaitOtherUpload := func(ctx context.Context) bool {
+		mu.Lock()
+		arrivals++
+		if arrivals == 2 {
+			close(bothUploaded)
+		}
+		mu.Unlock()
+		select {
+		case <-bothUploaded:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	if !t.Run("concurrent protocols consume one shared budget", func(t *testing.T) {
+		// Run starts subtests in their own testing goroutines, so a Fatal inside
+		// exchange stops the correct subtest. Schedule both Run calls explicitly
+		// because t.Parallel would require the global -parallel limit to be >=2.
+		var workers sync.WaitGroup
+		for name, client := range map[string]*core.Instance{"VLESS": vlessClient, "Hysteria2": hysteriaClient} {
+			workers.Go(func() {
+				t.Run(name, func(t *testing.T) {
+					exchange(t, client, false, awaitOtherUpload)
+				})
+			})
+		}
+		workers.Wait()
+	}) {
+		return
+	}
+	if left, rejected := balance(); left != 0 || rejected != 2 {
+		t.Fatalf("concurrent protocols shared balance=%d and denials=%d, want 0 and 2", left, rejected)
+	}
 }
 
 func wireConfigs(t *testing.T, email string) (server, vl, hy *core.Config, releasePorts func()) {

@@ -450,3 +450,21 @@ func TestExchangeRespectsDeadlineWhileWaitingForResponseBody(t *testing.T) {
 		t.Fatalf("stalled exchange = %v; want context deadline while reading the response body", err)
 	}
 }
+
+func TestExchangeNewChallengeWhenConfiguredCeilingFalls(t *testing.T) {
+	_, server, target, snapshot := exchangeFixture(t)
+	setCeiling := func(rate int64) {
+		snapshot.Store(&Snapshot{
+			Generation:     target.Generation,
+			Clients:        []ClientDemand{{ClientID: "client-1", RequestedBitsPerSecond: rate}},
+			ActiveCeilings: map[string]int64{"client-1": rate},
+		})
+	}
+	setCeiling(50_000)
+	first := exchangeOne(t, server, target)
+	setCeiling(10_000)
+	next := exchangeOne(t, server, target)
+	if next.Challenge.Sequence <= first.Challenge.Sequence {
+		t.Fatalf("reduced configured ceiling kept old challenge: %+v", next)
+	}
+}
