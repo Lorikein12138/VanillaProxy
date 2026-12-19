@@ -8,7 +8,6 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
@@ -370,7 +369,7 @@ func TestUnbindableSockets(t *testing.T) {
 		{name: "a port its holder shares through SO_REUSEPORT", wanted: inbound("shared", "0.0.0.0", sharedPort, "vless", `{"network":"tcp"}`), unixOnly: true},
 		{
 			name: "a listen address this host does not have", wanted: inbound("elsewhere", "192.0.2.1", tcpPort, "vless", `{"network":"tcp"}`),
-			want: `inbound "elsewhere" cannot bind 192.0.2.1:` + strconv.Itoa(tcpPort) + ` (tcp): this host has no such address`, unixOnly: true,
+			want: `inbound "elsewhere" cannot bind 192.0.2.1:` + strconv.Itoa(tcpPort) + ` (tcp): this host has no such address`,
 		},
 		// IP_TRANSPARENT lets the core bind an address the host does not hold; the probe cannot.
 		{name: "the same address behind a transparent proxy", wanted: inbound("transparent", "192.0.2.1", tcpPort, "dokodemo-door", `{"network":"tcp","sockopt":{"tproxy":"tproxy"}}`)},
@@ -402,7 +401,7 @@ func TestUnbindableSocketsRefusesAPortThePanelMayNotBind(t *testing.T) {
 	if err == nil {
 		_ = listener.Close()
 	}
-	if !errors.Is(err, syscall.EACCES) {
+	if !errors.Is(err, bindAccessDenied) {
 		t.Skipf("this host does not deny port %d to the test process: %v", privilegedPort, err)
 	}
 	cfg := configFromInbounds(t, `{"tag":"low","listen":"0.0.0.0","port":81,"protocol":"vless","settings":{"clients":[]},"streamSettings":{"network":"tcp"}}`)

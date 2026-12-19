@@ -100,29 +100,42 @@ func (a *Authority) Issue(challenge Challenge, requestedBitsPerSecond int64, lim
 
 	totalRemaining := limits.TotalBitsPerSecond
 	nodeRemaining := limits.NodeBitsPerSecond
+	var reducing bool
 	for instance, reserved := range instanceRates {
+		// An incarnation may replace its own grant. Its original reservation
+		// remains in active until a verified receipt or expiry.
+		if instance == ownInstance {
+			continue
+		}
 		if limits.TotalBitsPerSecond > 0 {
 			if reserved > totalRemaining {
-				return Grant{}, ErrRateReductionPending
+				reducing = true
+				totalRemaining = 0
+			} else {
+				totalRemaining -= reserved
 			}
-			totalRemaining -= reserved
 		}
 		if limits.NodeBitsPerSecond > 0 && instance.nodeID == challenge.NodeID {
 			if reserved > nodeRemaining {
-				return Grant{}, ErrRateReductionPending
+				reducing = true
+				nodeRemaining = 0
+			} else {
+				nodeRemaining -= reserved
 			}
-			nodeRemaining -= reserved
 		}
 	}
 
+	if reducing && instanceRates[ownInstance] == 0 {
+		return Grant{}, ErrRateReductionPending
+	}
+	// When even the other instances exceed the reduced cap, a zero grant
+	// safely relinquishes this incarnation's reservation after receipt.
 	rate := requestedBitsPerSecond
-	// Only this incarnation can replace its previous rate with the new grant.
-	ownRate := instanceRates[ownInstance]
 	if limits.NodeBitsPerSecond > 0 {
-		rate = min(rate, ownRate+nodeRemaining)
+		rate = min(rate, nodeRemaining)
 	}
 	if limits.TotalBitsPerSecond > 0 {
-		rate = min(rate, ownRate+totalRemaining)
+		rate = min(rate, totalRemaining)
 	}
 
 	if active == nil {

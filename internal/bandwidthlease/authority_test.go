@@ -141,6 +141,7 @@ func TestAuthorityLoweredCapsWaitForOutstandingGrants(t *testing.T) {
 
 	a.Nonce = "second"
 	a.Sequence++
+	a.IncarnationID = "replacement"
 	for _, limits := range []Limits{{TotalBitsPerSecond: 70}, {NodeBitsPerSecond: 50}} {
 		if _, err := authority.Issue(a, 10, limits); !errors.Is(err, ErrRateReductionPending) {
 			t.Fatalf("Issue with lowered limits %+v = %v, want %v", limits, err, ErrRateReductionPending)
@@ -157,7 +158,7 @@ func TestAuthorityZeroAndInvalidLimits(t *testing.T) {
 	assertAuthorityGrant(t, authority, a, 0, Limits{}, 0)
 	assertAuthorityGrant(t, authority, Challenge{"client", "a", "instance", "second", 2}, 500, Limits{NodeBitsPerSecond: 250}, 250)
 	assertAuthorityGrant(t, authority, Challenge{"client", "a", "replacement", "first", 1}, math.MaxInt64, Limits{}, math.MaxInt64)
-	request := Challenge{"client", "a", "instance", "third", 3}
+	request := Challenge{"client", "a", "new-instance", "third", 3}
 	if _, err := authority.Issue(request, 100, Limits{TotalBitsPerSecond: math.MaxInt64}); !errors.Is(err, ErrRateReductionPending) {
 		t.Fatalf("Issue with outstanding allocations above int64 range = %v, want %v", err, ErrRateReductionPending)
 	}
@@ -210,5 +211,49 @@ func TestAuthorityConcurrentIssuesRespectClientTotal(t *testing.T) {
 	}
 	if sum != total {
 		t.Fatalf("concurrent grants total %d, want %d", sum, total)
+	}
+}
+
+func TestAuthorityLoweredCapsCanReplaceOwnGrantAfterReceipt(t *testing.T) {
+	authority, advance := authorityTestClock()
+	advance(Retention)
+	first := Challenge{"client", "a", "instance", "first", 1}
+	assertAuthorityGrant(t, authority, first, 80, Limits{}, 80)
+	other := Challenge{"client", "b", "instance", "first", 1}
+	assertAuthorityGrant(t, authority, other, 20, Limits{}, 20)
+	limits := Limits{TotalBitsPerSecond: 70, NodeBitsPerSecond: 50}
+	next := Challenge{"client", "a", "instance", "second", 2}
+	grant, err := authority.Issue(next, 40, limits)
+	if err != nil || grant.BitsPerSecond != 40 {
+		t.Fatalf("replacement grant = %+v, %v", grant, err)
+	}
+	third := Challenge{"client", "c", "instance", "first", 1}
+	if _, err := authority.Issue(third, 10, limits); !errors.Is(err, ErrRateReductionPending) {
+		t.Fatalf("unconfirmed old reservation became available: %v", err)
+	}
+	if !authority.ConfirmApplied(grant) {
+		t.Fatal("replacement receipt rejected")
+	}
+	assertAuthorityGrant(t, authority, third, 10, limits, 10)
+}
+
+func TestAuthorityLoweredCapsCanRelinquishWhenPeersExceedNewCap(t *testing.T) {
+	authority, advance := authorityTestClock()
+	advance(Retention)
+	for _, id := range []string{"a", "b", "c"} {
+		assertAuthorityGrant(t, authority, Challenge{"client", id, "one", "first", 1}, 30, Limits{}, 30)
+	}
+	limits := Limits{TotalBitsPerSecond: 10}
+	for _, id := range []string{"a", "b", "c"} {
+		grant, err := authority.Issue(Challenge{"client", id, "one", "second", 2}, 10, limits)
+		if err != nil || grant.BitsPerSecond > 10 {
+			t.Fatalf("%s could not relinquish its own reservation: %+v, %v", id, grant, err)
+		}
+		if id != "c" && grant.BitsPerSecond != 0 {
+			t.Fatalf("%s obtained positive grant while other peers exceed cap", id)
+		}
+		if !authority.ConfirmApplied(grant) {
+			t.Fatal("receipt rejected")
+		}
 	}
 }

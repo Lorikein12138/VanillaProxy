@@ -177,8 +177,11 @@ func (h *nodeHandler) process(snapshot Snapshot, authorityID string, incoming re
 		return nil, errGeneration
 	}
 	for clientID, entry := range h.pending {
+		// A smaller configured ceiling invalidates any outstanding challenge
+		// that could replay a larger grant. Demand fluctuations alone do not.
+		ceiling := snapshot.ActiveCeilings[clientID]
 		if requested, ok := active[clientID]; !ok || entry.authorityID != authorityID ||
-			(requested == 0) != (entry.requested == 0) ||
+			(requested == 0) != (entry.requested == 0) || (ceiling > 0 && ceiling < entry.requested) ||
 			!now.Before(entry.deadline) || !wall.Before(entry.deadline.Round(0)) {
 			delete(h.pending, clientID)
 		}
