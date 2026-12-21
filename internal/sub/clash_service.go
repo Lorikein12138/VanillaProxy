@@ -192,6 +192,7 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool) (stri
 				return "", "", err
 			}
 		}
+		orderClashAutomaticGroups(config)
 	}
 
 	finalYAML, err := marshalClashYAML(config)
@@ -200,6 +201,52 @@ func (s *SubClashService) getClash(subId string, host string, legacy bool) (stri
 	}
 
 	return string(finalYAML), header, nil
+}
+
+// Mihomo sorts automatically included proxies by name. Materialize unfiltered
+// groups from the final subscription so inbound/host order and account scope
+// are preserved. Leave name-filtered groups to Mihomo's own regex engine.
+func orderClashAutomaticGroups(config map[string]any) {
+	proxies, _ := asAnySlice(config["proxies"])
+	names := make([]any, 0, len(proxies))
+	for _, value := range proxies {
+		if proxy, ok := value.(map[string]any); ok {
+			if name, ok := proxy["name"].(string); ok && name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	groups, ok := asAnySlice(config["proxy-groups"])
+	if !ok {
+		return
+	}
+	// Remote group definitions may be shared by concurrent subscriptions.
+	groups = slices.Clone(groups)
+	for i, value := range groups {
+		group, ok := value.(map[string]any)
+		if !ok || (group["include-all-proxies"] != true && group["include-all"] != true) {
+			continue
+		}
+		if filter, exists := group["filter"]; exists && filter != "" {
+			continue
+		}
+		refs, ok := asAnySlice(group["proxies"])
+		if _, exists := group["proxies"]; exists && !ok {
+			continue
+		}
+		ordered := maps.Clone(group)
+		ordered["proxies"] = append(slices.Clone(refs), names...)
+		delete(ordered, "include-all-proxies")
+		if group["include-all"] == true {
+			delete(ordered, "include-all")
+			ordered["include-all-providers"] = true
+		}
+		groups[i] = ordered
+	}
+	config["proxy-groups"] = groups
 }
 
 func newClashConfig(proxies []map[string]any, allowDirect bool) map[string]any {
