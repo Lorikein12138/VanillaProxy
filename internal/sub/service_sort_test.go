@@ -3,12 +3,75 @@ package sub
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"testing"
 
+	"github.com/goccy/go-yaml"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/dbtest"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
+
+func TestClashAutomaticGroupsFollowSubscriptionOrder(t *testing.T) {
+	seedSubDB(t)
+	seedSubInbound(t, "sort-clash", "A-last", 42111, 3, wsTLSStream)
+	seedSubInbound(t, "sort-clash", "Z-first", 42112, 1, wsTLSStream)
+	seedSubInbound(t, "sort-clash", "M-second", 42113, 1, wsTLSStream)
+	seedSubInbound(t, "other-sub", "other-user", 42114, 0, wsTLSStream)
+	routing := `
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [Auto]
+    include-all-proxies: true
+    exclude-type: socks5|http
+  - name: Auto
+    type: url-test
+    include-all-proxies: true
+    empty-fallback: REJECT
+  - name: Filtered
+    type: select
+    include-all-proxies: true
+    filter: '^Z-'
+rules:
+  - MATCH,PROXY
+`
+	service := NewSubClashService(true, routing, false, NewSubService(""))
+	for _, tc := range []struct {
+		subID string
+		names []string
+	}{
+		{"sort-clash", []string{"Z-first-Z-first@e", "M-second-M-second@e", "A-last-A-last@e"}},
+		{"other-sub", []string{"other-user-other-user@e"}},
+	} {
+		body, _, err := service.GetClash(tc.subID, "sub.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Groups []struct {
+				Name        string   `yaml:"name"`
+				Proxies     []string `yaml:"proxies"`
+				IncludeAll  bool     `yaml:"include-all-proxies"`
+				ExcludeType string   `yaml:"exclude-type"`
+			} `yaml:"proxy-groups"`
+		}
+		if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Groups) != 3 {
+			t.Fatalf("groups = %#v", doc.Groups)
+		}
+		for i, want := range [][]string{append([]string{"Auto"}, tc.names...), tc.names} {
+			if g := doc.Groups[i]; g.IncludeAll || !reflect.DeepEqual(g.Proxies, want) {
+				t.Fatalf("%s group %s = %#v, want %v in subscription order", tc.subID, g.Name, g, want)
+			}
+		}
+		if doc.Groups[0].ExcludeType != "socks5|http" || !doc.Groups[2].IncludeAll {
+			t.Fatal("native filtering behavior changed")
+		}
+	}
+}
 
 // TestGetSubs_OrdersBySubSortIndexThenId verifies that subscription output
 // lists inbound links ordered by sub_sort_index ASC, breaking ties by id ASC.
