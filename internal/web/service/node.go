@@ -1077,13 +1077,7 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 				}
 				return q.Updates(updates)
 			}
-			// The CAS includes old.Guid. Unchanged identities need no policy
-			// transition, so a delayed probe must not hold the shared writer.
-			transition := p.Guid
-			if old.Guid == p.Guid {
-				transition = ""
-			}
-			applied, err := writeNodeHeartbeat(ctx, id, transition, update)
+			applied, err := writeNodeHeartbeat(ctx, id, old.Guid, p.Guid, update)
 			if err != nil {
 				return false, err
 			}
@@ -1101,8 +1095,18 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 				return false, err
 			}
 		}
-		if _, err := writeNodeHeartbeat(ctx, id, p.Guid, func(tx *gorm.DB) *gorm.DB { return tx.Model(model.Node{}).Where("id = ?", id).Updates(updates) }); err != nil {
+		applied, err := writeNodeHeartbeat(ctx, id, old.Guid, p.Guid, func(tx *gorm.DB) *gorm.DB {
+			q := tx.Model(model.Node{}).Where("id = ?", id)
+			if p.Guid != "" {
+				q = q.Where("COALESCE(guid, '') = ?", old.Guid)
+			}
+			return q.Updates(updates)
+		})
+		if err != nil {
 			return false, err
+		}
+		if !applied && p.Guid != "" {
+			return false, ErrStaleNodeHeartbeat
 		}
 	}
 	if p.Guid != "" {
@@ -1155,8 +1159,11 @@ func (s *NodeService) updateHeartbeat(ctx context.Context, id int, sampled *mode
 	return true, nil
 }
 
-func writeNodeHeartbeat(ctx context.Context, id int, guid string, update func(*gorm.DB) *gorm.DB) (bool, error) {
-	if guid == "" {
+func writeNodeHeartbeat(ctx context.Context, id int, oldGUID, guid string, update func(*gorm.DB) *gorm.DB) (bool, error) {
+	// Both callers guard GUID writes with the observed identity. Ordinary
+	// telemetry must be able to progress while accounting owns the writer.
+	// Only an identity transition needs atomic bandwidth policy updates.
+	if guid == "" || guid == oldGUID {
 		res := update(database.GetDB().WithContext(ctx).Session(&gorm.Session{SkipDefaultTransaction: true}))
 		return res.RowsAffected != 0, res.Error
 	}

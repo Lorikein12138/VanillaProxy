@@ -20,6 +20,51 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+func TestNodeHeartbeatSameGUIDDuringAccounting(t *testing.T) {
+	db, node, _ := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "heartbeat-writer.db"))
+	startSerializedWriter(t)
+	svc := &NodeService{}
+	patch := HeartbeatPatch{Guid: node.Guid, Status: "online", UptimeSecs: 55}
+
+	// Accounting can admit an independent telemetry write before it locks
+	// the node. Re-entering its writer here would wait for our own callback.
+	err := submitTrafficWriteBackground(func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		_, err := svc.updateHeartbeat(ctx, node.Id, nil, false, patch)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("heartbeat during accounting: %v", err)
+	}
+	var row model.Node
+	if err := db.Take(&row, node.Id).Error; err != nil || row.UptimeSecs != 55 {
+		t.Fatalf("heartbeat uptime = %d, want 55 (err=%v)", row.UptimeSecs, err)
+	}
+}
+
+func TestNodeHeartbeatRejectsConcurrentGUIDChange(t *testing.T) {
+	db, node, _ := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "heartbeat-guid.db"))
+	const hook = "test:replace_node_before_heartbeat_update"
+	if err := db.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "nodes" {
+			tx.AddError(db.Exec("UPDATE nodes SET guid = 'replacement', uptime_secs = 99 WHERE id = ?", node.Id).Error)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(hook) })
+
+	err := (&NodeService{}).UpdateHeartbeat(node.Id, HeartbeatPatch{Guid: node.Guid, Status: "online", UptimeSecs: 55})
+	if !errors.Is(err, ErrStaleNodeHeartbeat) {
+		t.Fatalf("stale heartbeat = %v, want ErrStaleNodeHeartbeat", err)
+	}
+	var row model.Node
+	if err := db.Take(&row, node.Id).Error; err != nil || row.Guid != "replacement" || row.UptimeSecs != 99 {
+		t.Fatalf("replacement guid=%q uptime=%d, err=%v", row.Guid, row.UptimeSecs, err)
+	}
+}
+
 func TestNodeAccountingAndHeartbeatSQLiteCompatible(t *testing.T) {
 	t.Run("structural_warm_and_fenced_on_single_connection_pool", func(t *testing.T) {
 		db, node, inbounds := scheduledSharedFixture(t, filepath.Join(t.TempDir(), "sqlite-one-conn.db"))
