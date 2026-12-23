@@ -38,14 +38,14 @@ func TestServerBandwidthGateAuthenticatedTCPAndUDP(t *testing.T) {
 		}
 		return nil
 	}
-	newServer := func(inst Instance, relay *SocksRelay) (*Server, error) {
+	newServer := func(inst Instance, relay *Relay) (*Server, error) {
 		expected := uuid.MustParse(inst.Clients[0].UUID)
 		password := inst.Clients[0].Password
 		return NewServerWithBandwidth(inst, relay, gate, func(id [16]byte, credential string) (string, bool) {
 			return clientID, id == expected && credential == password
 		})
 	}
-	server, client, _, _ := startLifecycleTestServerWithConstructor(t, &SocksRelay{
+	server, client, _, _ := startLifecycleTestServerWithConstructor(t, &Relay{
 		Addr: relayAddr, Password: relayPassword,
 	}, email, newServer)
 
@@ -146,7 +146,7 @@ func TestServerBandwidthUnboundClientDoesNotDialRelay(t *testing.T) {
 	}
 	defer listener.Close()
 	resolutions := make(chan struct{}, 2)
-	newServer := func(inst Instance, relay *SocksRelay) (*Server, error) {
+	newServer := func(inst Instance, relay *Relay) (*Server, error) {
 		return NewServerWithBandwidth(inst, relay, func(context.Context, string, int) error {
 			t.Error("unbound client reached bandwidth gate")
 			return nil
@@ -155,7 +155,7 @@ func TestServerBandwidthUnboundClientDoesNotDialRelay(t *testing.T) {
 			return "", false
 		})
 	}
-	_, client, _, _ := startLifecycleTestServerWithConstructor(t, &SocksRelay{
+	_, client, _, _ := startLifecycleTestServerWithConstructor(t, &Relay{
 		Addr: listener.Addr().String(),
 	}, "unbound@example.test", newServer)
 
@@ -202,7 +202,7 @@ func TestServerBandwidthUnrestrictedAuthenticatedTCP(t *testing.T) {
 	const email, relayPassword = "unrestricted@example.test", "lifecycle-socks-password"
 	relayAddr, cleanup := startMockSocks5Server(t, email, relayPassword)
 	defer cleanup()
-	newServer := func(inst Instance, relay *SocksRelay) (*Server, error) {
+	newServer := func(inst Instance, relay *Relay) (*Server, error) {
 		client := inst.Clients[0]
 		id := uuid.MustParse(client.UUID)
 		return NewServerWithBandwidth(inst, relay, func(context.Context, string, int) error {
@@ -212,7 +212,7 @@ func TestServerBandwidthUnrestrictedAuthenticatedTCP(t *testing.T) {
 			return "", candidate == id && credential == client.Password
 		})
 	}
-	_, client, _, _ := startLifecycleTestServerWithConstructor(t, &SocksRelay{Addr: relayAddr, Password: relayPassword}, email, newServer)
+	_, client, _, _ := startLifecycleTestServerWithConstructor(t, &Relay{Addr: relayAddr, Password: relayPassword}, email, newServer)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	stream, err := client.OpenStreamSync(ctx)
@@ -249,7 +249,7 @@ func TestServerBandwidthDissociationCancelsUDPWait(t *testing.T) {
 			defer cleanup()
 			waiting, canceled := make(chan struct{}), make(chan struct{})
 			var charges atomic.Int32
-			newServer := func(inst Instance, relay *SocksRelay) (*Server, error) {
+			newServer := func(inst Instance, relay *Relay) (*Server, error) {
 				return NewServerWithBandwidth(inst, relay, func(ctx context.Context, _ string, n int) error {
 					if n == len(blockedPayload) && charges.Add(1) == tc.blockCharge {
 						close(waiting)
@@ -260,7 +260,7 @@ func TestServerBandwidthDissociationCancelsUDPWait(t *testing.T) {
 					return nil
 				}, func([16]byte, string) (string, bool) { return "canonical-client", true })
 			}
-			_, client, _, _ := startLifecycleTestServerWithConstructor(t, &SocksRelay{
+			_, client, _, _ := startLifecycleTestServerWithConstructor(t, &Relay{
 				Addr: relayAddr, Password: relayPassword,
 			}, email, newServer)
 

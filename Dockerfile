@@ -29,7 +29,7 @@ COPY --from=frontend /src/internal/web/dist ./internal/web/dist
 
 ENV CGO_ENABLED=1
 ENV CGO_CFLAGS="-D_LARGEFILE64_SOURCE"
-RUN sh scripts/build-patched-xray.sh build -ldflags "-w -s" -o build/x-ui main.go
+RUN sh scripts/build-patched-xray.sh build -ldflags "-w -s" -o build/x-ui .
 RUN sh ./DockerInit.sh "$TARGETARCH" "$TARGETVARIANT"
 
 # ========================================================

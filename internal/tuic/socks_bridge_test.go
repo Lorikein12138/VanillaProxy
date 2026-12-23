@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -91,106 +90,6 @@ func TestBuildSocks5UDPRequestHonorsMaximumForAddressOverhead(t *testing.T) {
 	}
 }
 
-func TestCountingConn(t *testing.T) {
-	serverConn, clientConn := net.Pipe()
-	defer serverConn.Close()
-	defer clientConn.Close()
-
-	var bytesRead atomic.Int64
-	var bytesWritten atomic.Int64
-	c := &CountingConn{
-		Conn:         clientConn,
-		bytesRead:    &bytesRead,
-		bytesWritten: &bytesWritten,
-	}
-
-	go func() {
-		buf := make([]byte, 100)
-		n, _ := serverConn.Read(buf)
-		_, _ = serverConn.Write(buf[:n])
-	}()
-
-	msg := []byte("hello counting conn")
-	n, err := c.Write(msg)
-	if err != nil || n != len(msg) {
-		t.Fatalf("write failed: %v", err)
-	}
-	if bytesWritten.Load() != int64(len(msg)) {
-		t.Fatalf("expected %d written, got %d", len(msg), bytesWritten.Load())
-	}
-
-	resp := make([]byte, 100)
-	rn, err := c.Read(resp)
-	if err != nil || rn != len(msg) {
-		t.Fatalf("read failed: %v", err)
-	}
-	if bytesRead.Load() != int64(len(msg)) {
-		t.Fatalf("expected %d read, got %d", len(msg), bytesRead.Load())
-	}
-}
-
-func TestPipeBiDirectional(t *testing.T) {
-	a1, a2 := net.Pipe()
-	b1, b2 := net.Pipe()
-
-	var up, down atomic.Int64
-
-	done := make(chan struct{})
-	go func() {
-		PipeBiDirectional(a1, b1, &up, &down)
-		close(done)
-	}()
-
-	// Send from a2 -> a1 -> b1 -> b2 (upload)
-	testDataUp := []byte("upload stream test")
-	go func() {
-		_, _ = a2.Write(testDataUp)
-	}()
-	bufUp := make([]byte, len(testDataUp))
-	_, err := io.ReadFull(b2, bufUp)
-	if err != nil || !bytes.Equal(bufUp, testDataUp) {
-		t.Fatalf("upload read failed: %v", err)
-	}
-
-	// Send from b2 -> b1 -> a1 -> a2 (download)
-	testDataDown := []byte("download stream test")
-	go func() {
-		_, _ = b2.Write(testDataDown)
-	}()
-	bufDown := make([]byte, len(testDataDown))
-	_, err = io.ReadFull(a2, bufDown)
-	if err != nil || !bytes.Equal(bufDown, testDataDown) {
-		t.Fatalf("download read failed: %v", err)
-	}
-
-	_ = a2.Close()
-	_ = b2.Close()
-
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("PipeBiDirectional timed out waiting to finish")
-	}
-
-	if up.Load() < int64(len(testDataUp)) {
-		t.Fatalf("expected at least %d up, got %d", len(testDataUp), up.Load())
-	}
-	if down.Load() < int64(len(testDataDown)) {
-		t.Fatalf("expected at least %d down, got %d", len(testDataDown), down.Load())
-	}
-}
-
-func udpEchoLoopback(t *testing.T) string {
-	t.Helper()
-	conn, err := net.ListenPacket("udp6", "[::1]:0")
-	if err == nil {
-		_ = conn.Close()
-		return "::1"
-	}
-	t.Logf("IPv6 loopback unavailable for SOCKS UDP echo: %v; using IPv4 loopback", err)
-	return "127.0.0.1"
-}
-
 func startMockSocks5Server(t *testing.T, expectedUser, expectedPass string) (string, func()) {
 	t.Helper()
 	return startMockSocks5ServerWithUDPLoopback(t, "127.0.0.1", expectedUser, expectedPass)
@@ -224,10 +123,6 @@ func startMockSocks5ServerWithUDPLoopback(t *testing.T, udpIP, expectedUser, exp
 		close(stop)
 		_ = ln.Close()
 	}
-}
-
-func handleMockSocksConn(conn net.Conn, expectedUser, expectedPass string) {
-	handleMockSocksConnWithUDPLoopback(conn, "127.0.0.1", expectedUser, expectedPass)
 }
 
 func handleMockSocksConnWithUDPLoopback(conn net.Conn, udpIP, expectedUser, expectedPass string) {

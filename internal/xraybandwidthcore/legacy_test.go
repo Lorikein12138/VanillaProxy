@@ -17,7 +17,6 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/freedom"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
@@ -54,13 +53,13 @@ func TestManagedLegacyInboundPreservesNativeHandlers(t *testing.T) {
 	if !proto.Equal(config, original) {
 		t.Fatal("constructor changed the caller's config")
 	}
-	manager := instance.GetFeature(inbound.ManagerType()).(inbound.Manager)
+	manager := instance.Inbound
 	for _, name := range []string{"vmess", "trojan", "shadowsocks"} {
 		outer, err := manager.GetHandler(ctx, name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw := outer.(proxy.GetInbound).GetInbound()
+		raw := outer.Proxy
 		handler, ok := raw.(*guardedLegacy)
 		if !ok || handler.name != name {
 			t.Fatalf("managed %s handler = %T", name, raw)
@@ -175,7 +174,7 @@ func TestManagedVMessMetersTCP(t *testing.T) {
 	serverConfig.Inbound = []*core.InboundHandlerConfig{listener}
 	serverConfig.Outbound = []*core.OutboundHandlerConfig{{
 		ProxySettings: serial.ToTypedMessage(&freedom.Config{
-			FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+			Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 		}),
 	}}
 	server, err := NewWithManagedInbounds(t.Context(), serverConfig, resolve, gate, ManagedInboundTags{VMess: []string{"vmess"}})

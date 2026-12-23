@@ -59,7 +59,7 @@ func TestPatchedMASQUECONNECTIPMetersLoopback(t *testing.T) {
 			DestinationOverride: &freedom.DestinationOverride{Server: &protocol.ServerEndpoint{
 				Address: xnet.NewIPOrDomain(xnet.LocalHostIP), Port: uint32(target.Addr().(*net.TCPAddr).Port),
 			}},
-			FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+			Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 		}),
 	}}
 	bound, tags, err := bindClients(config, map[string]map[string]string{masqueTestTag: {masqueUser: clientID}}, nil)

@@ -26,7 +26,7 @@ function parseMbps(megabitsPerSecond: string) {
 export function getBandwidthNodeKeys(
   inbounds: InboundOption[],
   inboundIds: number[],
-  accountNodeKeys: string[] = [],
+  proxyNodeKeys: string[] = [],
 ) {
   const inboundSet = new Set(inboundIds);
   const selectedKeys = new Set<string>();
@@ -35,7 +35,7 @@ export function getBandwidthNodeKeys(
       selectedKeys.add(inbound.bandwidthNodeKey);
     }
   }
-  const accountOnlyKeys = new Set(accountNodeKeys.filter((key) => !selectedKeys.has(key)));
+  const accountOnlyKeys = new Set(proxyNodeKeys.filter((key) => !selectedKeys.has(key)));
   const nodeKeys = new Set<string>();
   // Inbound options follow subscription order. Rank each physical node by its
   // first selected inbound, or by its first known inbound for proxy-only nodes.
@@ -45,8 +45,27 @@ export function getBandwidthNodeKeys(
       nodeKeys.add(key);
     }
   }
-  for (const key of accountNodeKeys) nodeKeys.add(key);
+  for (const key of proxyNodeKeys) nodeKeys.add(key);
   return nodeKeys;
+}
+
+export function sameInboundSelection(left: number[], right: number[]) {
+  const leftIds = new Set(left);
+  const rightIds = new Set(right);
+  return leftIds.size === rightIds.size && [...leftIds].every((id) => rightIds.has(id));
+}
+
+export function retainedBandwidthNodeKeys(
+  policy: ClientBandwidth | undefined,
+  inboundIds: number[],
+  originalInboundIds?: number[],
+) {
+  if (originalInboundIds && sameInboundSelection(inboundIds, originalInboundIds)) {
+    // The account's committed keys are authoritative even if the options
+    // request failed. A total-only edit must preserve existing node caps.
+    return policy?.accountNodeKeys ?? policy?.proxyNodeKeys;
+  }
+  return policy?.proxyNodeKeys ?? policy?.accountNodeKeys;
 }
 
 interface RateFieldProps {
@@ -90,6 +109,7 @@ interface Props {
   policy: ClientBandwidth | undefined;
   inbounds: InboundOption[];
   inboundIds: number[];
+  originalInboundIds?: number[];
   loading: boolean;
   disabled: boolean;
   onRetry: () => void;
@@ -100,6 +120,7 @@ export default function ClientBandwidthFields({
   policy,
   inbounds,
   inboundIds,
+  originalInboundIds,
   loading,
   disabled,
   onRetry,
@@ -108,7 +129,11 @@ export default function ClientBandwidthFields({
   const { t } = useTranslation();
   const id = useId();
   const { nodes } = useNodesQuery();
-  const nodeKeys = getBandwidthNodeKeys(inbounds, inboundIds, policy?.accountNodeKeys);
+  const nodeKeys = getBandwidthNodeKeys(
+    inbounds,
+    inboundIds,
+    retainedBandwidthNodeKeys(policy, inboundIds, originalInboundIds),
+  );
 
   if (!policy) {
     return loading ? (

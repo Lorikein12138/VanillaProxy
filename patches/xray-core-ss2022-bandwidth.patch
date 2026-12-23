@@ -1,25 +1,26 @@
 diff --git a/proxy/shadowsocks_2022/bandwidth_multi_udp_test.go b/proxy/shadowsocks_2022/bandwidth_multi_udp_test.go
 new file mode 100644
-index 0000000..27b3218
+index 0000000000000000000000000000000000000000..9b0bc4da1f6b8ccb5c0b502d14adbd2b065ec3ff
 --- /dev/null
 +++ b/proxy/shadowsocks_2022/bandwidth_multi_udp_test.go
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,255 @@
 +package shadowsocks_2022
 +
 +import (
 +	"bytes"
 +	"context"
++	"encoding/binary"
 +	"testing"
 +	"time"
 +
 +	policyapp "github.com/xtls/xray-core/app/policy"
++	"github.com/xtls/xray-core/app/routing"
++	"github.com/xtls/xray-core/common/buf"
 +	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/pipe"
 +	"github.com/xtls/xray-core/common/protocol"
 +	"github.com/xtls/xray-core/common/session"
 +	"github.com/xtls/xray-core/common/utils"
-+	"github.com/xtls/xray-core/features/routing"
-+	"github.com/xtls/xray-core/transport"
-+	"github.com/xtls/xray-core/transport/pipe"
 +)
 +
 +func TestManagedMultiUserUDPAuthenticatedSession(t *testing.T) {
@@ -29,15 +30,14 @@ index 0000000..27b3218
 +		t.Fatal(err)
 +	}
 +	master := bytes.Repeat([]byte{1}, method.KeySaltLength)
-+	block, err := method.NewBlock(master)
++	codec, err := NewUDPMultiServerCodec(method, master, time.Minute)
 +	if err != nil {
 +		t.Fatal(err)
 +	}
-+	manager := NewUDPSessionManager(time.Minute)
 +	inbound := &MultiUserInbound{
-+		method: method, udpMasterCipher: block, udpSessions: manager,
-+		usersByHash:  utils.NewTypedSyncMap[[AESBlockSize]byte, *protocol.MemoryUser](),
-+		usersByEmail: utils.NewTypedSyncMap[string, *protocol.MemoryUser](),
++		ctx: ctx, method: method, udpCodec: codec,
++		usersByHash:  &utils.TypedSyncMap[[AESBlockSize]byte, *protocol.MemoryUser]{},
++		usersByEmail: &utils.TypedSyncMap[string, *protocol.MemoryUser]{},
 +	}
 +	inbound.EnableManagedUDP()
 +
@@ -67,14 +67,17 @@ index 0000000..27b3218
 +			t.Fatal(err)
 +		}
 +		defer packet.Release()
-+		s, decoded, err := inbound.decodeUDPPacket(packet.Bytes())
++		s, decoded, _, err := inbound.decodeUDPPacket(packet.Bytes())
 +		if err != nil {
 +			t.Fatal(err)
 +		}
 +		if s.User != user || s.key != (udpSessionKey{id: client.ClientSessionID(), user: user}) || !bytes.Equal(decoded.Payload, payload) {
 +			t.Fatal("request lost its authenticated session or payload")
 +		}
-+		reply, err := inbound.encodeUDPSessionReply(s, dest, payload)
++		if _, _, _, err := inbound.decodeUDPPacket(packet.Bytes()); err == nil {
++			t.Fatal("replayed authenticated packet was accepted")
++		}
++		reply, err := s.encodeReply(method, user.Account.(*MemoryAccount).Key, dest, payload)
 +		if err != nil {
 +			t.Fatal(err)
 +		}
@@ -87,6 +90,14 @@ index 0000000..27b3218
 +
 +	a, clientA := newClient("alice", 2)
 +	b, clientB := newClient("bob", 3)
++	// Two distinct credentials may independently choose the same session ID.
++	clientB.clientSessionID = clientA.clientSessionID
++	var sid [8]byte
++	binary.BigEndian.PutUint64(sid[:], clientB.clientSessionID)
++	clientB.clientBodyCipher, err = method.NewAEAD(DeriveSessionSubKey(b.Account.(*MemoryAccount).Key, sid[:], method.KeySaltLength))
++	if err != nil {
++		t.Fatal(err)
++	}
 +	sessionA := roundTrip(a, clientA)
 +	sessionB := roundTrip(b, clientB)
 +	if sessionA == sessionB || roundTrip(a, clientA) != sessionA || roundTrip(b, clientB) != sessionB {
@@ -106,7 +117,7 @@ index 0000000..27b3218
 +
 +func TestManagedUDPSessionExpiryPreservesReplacement(t *testing.T) {
 +	manager := NewUDPSessionManager(time.Minute)
-+	user := &protocol.MemoryUser{Email: "alice"}
++	user := &protocol.MemoryUser{Email: "alice", Account: &MemoryAccount{Ctx: context.Background()}}
 +	key := udpSessionKey{id: 41, user: user}
 +	old := &ServerUDPSession{key: key, manager: manager}
 +	current := &ServerUDPSession{key: key, manager: manager}
@@ -126,12 +137,12 @@ index 0000000..27b3218
 +	onDispatch func(context.Context, net.Destination)
 +}
 +
-+func (d managedUDPTestDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
++func (d managedUDPTestDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 +	if d.onDispatch != nil {
 +		d.onDispatch(ctx, dest)
 +	}
 +	reader, writer := pipe.New()
-+	return &transport.Link{Reader: reader, Writer: writer}, nil
++	return &buf.Link{Reader: reader, Writer: writer}, nil
 +}
 +
 +type managedUDPTestConn struct {
@@ -180,7 +191,7 @@ index 0000000..27b3218
 +		content.SetAttribute("session", inbound.User.Email)
 +		content.SniffingRequest.OverrideDestinationForProtocol[0] = inbound.User.Email
 +	}}
-+	users := []*protocol.MemoryUser{{Email: "alice"}, {Email: "bob"}}
++	users := []*protocol.MemoryUser{{Email: "alice", Account: &MemoryAccount{Ctx: ctx}}, {Email: "bob", Account: &MemoryAccount{Ctx: ctx}}}
 +	conn := &managedUDPTestConn{}
 +	for idx, user := range users {
 +		s := &ServerUDPSession{key: udpSessionKey{id: uint64(idx), user: user}, User: user}
@@ -215,7 +226,7 @@ index 0000000..27b3218
 +	}
 +	dispatcher := managedUDPTestDispatcher{}
 +	manager := NewUDPSessionManager(time.Minute)
-+	user := &protocol.MemoryUser{Email: "alice"}
++	user := &protocol.MemoryUser{Email: "alice", Account: &MemoryAccount{Ctx: context.Background()}}
 +	key := udpSessionKey{id: 1, user: user}
 +	s := &ServerUDPSession{SessionID: key.id, key: key, User: user, manager: manager}
 +	manager.sessions.Store(key, s)
@@ -249,181 +260,100 @@ index 0000000..27b3218
 +	}
 +}
 diff --git a/proxy/shadowsocks_2022/inbound_multi.go b/proxy/shadowsocks_2022/inbound_multi.go
-index 185e061..36d5ee4 100644
+index e83621525b2117a439ca4ca645dd450015db06a1..caddb63135037105eb289bc2b5a4f68dd911a8b1 100644
 --- a/proxy/shadowsocks_2022/inbound_multi.go
 +++ b/proxy/shadowsocks_2022/inbound_multi.go
-@@ -42,6 +42,7 @@ type MultiUserInbound struct {
- 	userCount       atomic.Int64
- 	saltFilter      *antireplay.ReplayFilter[[32]byte]
- 	udpSessions     *UDPSessionManager
-+	managedUDP      atomic.Bool
- 	udpMasterCipher cipher.Block
- 	policyManager   policy.Manager
+@@ -2,6 +2,7 @@ package shadowsocks_2022
+ 
+ import (
+ 	"context"
++	"encoding/binary"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -35,6 +36,7 @@ type MultiUserInbound struct {
+ 	userCount     atomic.Int64
+ 	saltFilter    *antireplay.ReplayFilter[[32]byte]
+ 	udpCodec      *UDPMultiServerCodec
++	managedUDP    atomic.Bool
+ 	policyManager *policy.Instance
  }
-@@ -142,18 +143,21 @@ func (i *MultiUserInbound) RemoveUser(ctx context.Context, email string) error {
- 	}
  
- 	i.Lock()
--	defer i.Unlock()
--
- 	emailKey := strings.ToLower(email)
- 	u, loaded := i.usersByEmail.LoadAndDelete(emailKey)
- 	if !loaded {
-+		i.Unlock()
- 		return errors.New("user ", email, " not found")
- 	}
+@@ -146,9 +148,12 @@ func (i *MultiUserInbound) RemoveUser(ctx context.Context, email string) error {
  
- 	pskHash := DeriveUserPSKHash(u.Account.(*MemoryAccount).Key)
+ 	a := u.Account.(*MemoryAccount)
+ 	pskHash := DeriveUserPSKHash(a.Key)
 -	i.usersByHash.Delete(pskHash)
 +	i.usersByHash.CompareAndDelete(pskHash, u)
  	i.userCount.Add(-1)
-+	i.Unlock()
- 
+ 	a.Cancel()
 +	if i.managedUDP.Load() {
-+		i.udpSessions.removeManagedUser(u)
++		i.udpCodec.sessions.removeManagedUser(u)
 +	}
+ 
  	return nil
  }
- 
-@@ -271,6 +275,11 @@ func (i *MultiUserInbound) processTCP(ctx context.Context, conn net.Conn, dispat
+@@ -271,6 +276,9 @@ func (i *MultiUserInbound) processTCP(ctx context.Context, conn net.Conn, dispat
  	return TransportTCP(ctx, i.policyManager.ForLevel(user.Level), reader, writer, link)
  }
  
 +// EnableManagedUDP opts in before this inbound starts receiving packets.
-+func (i *MultiUserInbound) EnableManagedUDP() {
-+	i.managedUDP.Store(true)
-+}
++func (i *MultiUserInbound) EnableManagedUDP() { i.managedUDP.Store(true) }
 +
  func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
  	reader := buf.NewPacketReader(conn)
  	for {
-@@ -281,72 +290,16 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
+@@ -281,20 +289,14 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
  		}
  
  		for _, b := range mb {
--			// In multi-user UDP:
--			// Packet header is 16 bytes: Encrypted(SessionID + PacketID)
--			// Followed by 16 bytes EIH
--			packetBytes := b.Bytes()
--			if len(packetBytes) < 32+1+8+2 {
--				b.Release()
--				continue
--			}
--
--			var rawHeader [16]byte
--			i.udpMasterCipher.Decrypt(rawHeader[:], packetBytes[:16])
--
--			sessionID := binary.BigEndian.Uint64(rawHeader[:8])
--			packetID := binary.BigEndian.Uint64(rawHeader[8:16])
--
--			sessionItem := i.udpSessions.GetOrCreate(sessionID)
--
--			if !sessionItem.CheckPacketID(packetID) {
--				b.Release()
--				continue
--			}
--
--			var userPSK []byte
--			var currentUser *protocol.MemoryUser
--			sessionItem.Lock()
--			currentUser = sessionItem.User
--			userPSK = sessionItem.UserPSK
--			sessionItem.Unlock()
--
--			if currentUser == nil {
--				// Decrypt EIH
--				decryptedHash := DecryptUDPEIH(i.udpMasterCipher, rawHeader[:], packetBytes[16:32])
--
--				user, ok := i.usersByHash.Load(decryptedHash)
+-			sessionItem, decoded, user, err := i.udpCodec.DecodePacket(b.Bytes(), func(hash [AESBlockSize]byte) (*protocol.MemoryUser, []byte, bool) {
+-				u, ok := i.usersByHash.Load(hash)
 -				if !ok {
--					b.Release()
--					continue
+-					return nil, nil, false
 -				}
--				currentUser = user
--				userPSK = user.Account.(*MemoryAccount).Key
--			}
--
--			decoded, err := sessionItem.DecryptAESPayload(i.method, userPSK, sessionID, packetID, rawHeader[:], packetBytes[32:])
-+			s, decoded, err := i.decodeUDPPacket(b.Bytes())
+-				return u, u.Account.(*MemoryAccount).Key, true
+-			})
++			sessionItem, decoded, user, err := i.decodeUDPPacket(b.Bytes())
  			b.Release()
- 			if err != nil {
+ 			if err != nil || decoded.HeaderType != HeaderTypeClient {
  				continue
  			}
--
--			sessionItem.Lock()
--			if sessionItem.User == nil {
--				sessionItem.User = currentUser
--				sessionItem.UserPSK = userPSK
--			}
--			sessionItem.Unlock()
--
--			link := sessionItem.link.Load()
--			if link != nil {
--				sessionItem.UpdateConn(conn)
--			} else {
--				var err error
--				link, err = sessionItem.EnsureLink(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(replyDest net.Destination, payload []byte) ([]byte, error) {
--					return i.encodeServerUDPPacket(sessionID, userPSK, replyDest, payload)
--				})
--				if err != nil {
--					continue
--				}
-+			link, err := s.EnsureLink(ctx, conn, decoded.Destination, dispatcher, i.policyManager, func(replyDest net.Destination, payload []byte) ([]byte, error) {
-+				return i.encodeUDPSessionReply(s, replyDest, payload)
-+			})
-+			if err != nil {
-+				continue
- 			}
  
- 			pBuf := buf.New()
-@@ -357,6 +310,104 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
+ 			link := sessionItem.link.Load()
+-			if link != nil {
++			if link != nil && !i.managedUDP.Load() {
+ 				sessionItem.UpdateConn(conn)
+ 			} else {
+ 				userPSK := user.Account.(*MemoryAccount).Key
+@@ -314,3 +316,70 @@ func (i *MultiUserInbound) processUDP(ctx context.Context, conn stat.Connection,
+ 		}
  	}
  }
- 
--func (i *MultiUserInbound) encodeServerUDPPacket(clientSessionID uint64, userPSK []byte, dest net.Destination, payload []byte) ([]byte, error) {
--	return i.udpSessions.EncodeServerPacket(i.method, userPSK, clientSessionID, dest, payload)
-+func (i *MultiUserInbound) decodeUDPPacket(packet []byte) (*ServerUDPSession, DecodedUDPPacket, error) {
++
++func (i *MultiUserInbound) decodeUDPPacket(packet []byte) (*ServerUDPSession, DecodedUDPPacket, *protocol.MemoryUser, error) {
++	if !i.managedUDP.Load() {
++		return i.udpCodec.DecodePacket(packet, func(hash [AESBlockSize]byte) (*protocol.MemoryUser, []byte, bool) {
++			user, ok := i.usersByHash.Load(hash)
++			if !ok {
++				return nil, nil, false
++			}
++			return user, user.Account.(*MemoryAccount).Key, true
++		})
++	}
 +	const headerSize = 2 * AESBlockSize
-+	if len(packet) < headerSize+1+8+2+AEADTagSize {
-+		return nil, DecodedUDPPacket{}, ErrPacketTooShort
++	if len(packet) < headerSize+AEADTagSize+RequestHeaderFixedChunkLength {
++		return nil, DecodedUDPPacket{}, nil, ErrPacketTooShort
 +	}
 +	var header [AESBlockSize]byte
-+	i.udpMasterCipher.Decrypt(header[:], packet[:AESBlockSize])
-+
-+	sessionID := binary.BigEndian.Uint64(header[:8])
-+	packetID := binary.BigEndian.Uint64(header[8:])
-+	if i.managedUDP.Load() {
-+		hash := DecryptUDPEIH(i.udpMasterCipher, header[:], packet[AESBlockSize:headerSize])
-+		return i.decodeManagedUDPPacket(hash, sessionID, packetID, header[:], packet[headerSize:])
-+	}
-+
-+	s := i.udpSessions.GetOrCreate(sessionID)
-+	s.Lock()
-+	user := s.User
-+	key := s.UserPSK
-+	s.Unlock()
-+	if user == nil {
-+		hash := DecryptUDPEIH(i.udpMasterCipher, header[:], packet[AESBlockSize:headerSize])
-+		var ok bool
-+		user, ok = i.usersByHash.Load(hash)
-+		if !ok {
-+			return nil, DecodedUDPPacket{}, ErrInvalidRequest
-+		}
-+		key = user.Account.(*MemoryAccount).Key
-+	}
-+	decoded, err := s.DecryptAESPayload(i.method, key, sessionID, packetID, header[:], packet[headerSize:])
++	i.udpCodec.masterBlock.Decrypt(header[:], packet[:AESBlockSize])
++	hash := DecryptUDPEIH(i.udpCodec.masterBlock, header[:], packet[AESBlockSize:headerSize])
++	s, decoded, err := i.decodeManagedUDPPacket(hash, binary.BigEndian.Uint64(header[:8]), binary.BigEndian.Uint64(header[8:]), header[:], packet[headerSize:])
 +	if err != nil {
-+		return nil, DecodedUDPPacket{}, err
++		return nil, DecodedUDPPacket{}, nil, err
 +	}
-+	s.Lock()
-+	if s.User == nil {
-+		s.User = user
-+		s.UserPSK = key
-+	}
-+	s.Unlock()
-+	return s, decoded, nil
++	return s, decoded, s.User, nil
 +}
-+
 +func (i *MultiUserInbound) decodeManagedUDPPacket(hash [AESBlockSize]byte, sessionID, packetID uint64, header, body []byte) (*ServerUDPSession, DecodedUDPPacket, error) {
 +	user, ok := i.usersByHash.Load(hash)
 +	if !ok {
@@ -431,7 +361,7 @@ index 185e061..36d5ee4 100644
 +	}
 +	psk := user.Account.(*MemoryAccount).Key
 +	key := udpSessionKey{id: sessionID, user: user}
-+	manager := i.udpSessions
++	manager := i.udpCodec.sessions
 +	if s, ok := manager.sessions.Load(key); ok {
 +		decoded, err := s.DecryptAESPayload(i.method, psk, sessionID, packetID, header, body)
 +		if err == nil {
@@ -467,30 +397,15 @@ index 185e061..36d5ee4 100644
 +	manager.maybeCleanup(time.Now().Unix())
 +	return s, decoded, err
 +}
-+
-+func (i *MultiUserInbound) encodeUDPSessionReply(s *ServerUDPSession, dest net.Destination, payload []byte) ([]byte, error) {
-+	s.Lock()
-+	psk := s.UserPSK
-+	s.Unlock()
-+	if s.key.user == nil {
-+		return i.udpSessions.EncodeServerPacket(i.method, psk, s.SessionID, dest, payload)
-+	}
-+	if s.closed.Load() {
-+		return nil, ErrInvalidRequest
-+	}
-+	if err := s.EnsureServerState(i.method, psk); err != nil {
-+		return nil, err
-+	}
-+	return s.EncodeServerPacket(i.method, s.SessionID, dest, payload)
- }
 diff --git a/proxy/shadowsocks_2022/packet.go b/proxy/shadowsocks_2022/packet.go
-index 310d3d7..5b796a1 100644
+index 521e592575bd5b4c202ac30bd2e6f1a1c346a02f..81bcb58a68453bca4788b699d676c681b7ed1533 100644
 --- a/proxy/shadowsocks_2022/packet.go
 +++ b/proxy/shadowsocks_2022/packet.go
-@@ -248,6 +248,15 @@ func (c *UDPCodec) DecodePacket(data []byte) (DecodedUDPPacket, error) {
+@@ -409,6 +409,58 @@ func (c *UDPServerCodec) DecodePacket(data []byte) (*ServerUDPSession, DecodedUD
+ 	return sessionItem, decoded, nil
  }
  
- func (s *ServerUDPSession) DecryptAESPayload(method *CipherMethod, psk []byte, sessionID, packetID uint64, rawHeader, bodyCipher []byte) (DecodedUDPPacket, error) {
++func (s *ServerUDPSession) DecryptAESPayload(method *CipherMethod, psk []byte, sessionID, packetID uint64, rawHeader, bodyCipher []byte) (DecodedUDPPacket, error) {
 +	s.Lock()
 +	defer s.Unlock()
 +	if s.closed.Load() {
@@ -500,14 +415,33 @@ index 310d3d7..5b796a1 100644
 +		return DecodedUDPPacket{}, ErrPacketIdNotUnique
 +	}
 +
- 	bodyAead := s.clientBodyCipher
- 	isNewCipher := false
- 	if bodyAead == nil {
-@@ -275,7 +284,13 @@ func (s *ServerUDPSession) DecryptAESPayload(method *CipherMethod, psk []byte, s
- 		return DecodedUDPPacket{}, ErrBadHeaderType
- 	}
- 
--	s.AddPacketID(packetID)
++	bodyAead := s.clientBodyCipher
++	isNewCipher := false
++	if bodyAead == nil {
++		bodyKey := DeriveSessionSubKey(psk, rawHeader[:8], method.KeySaltLength)
++		var err error
++		bodyAead, err = method.NewAEAD(bodyKey)
++		if err != nil {
++			return DecodedUDPPacket{}, err
++		}
++		isNewCipher = true
++	}
++
++	bodyNonce := rawHeader[4:16]
++	bodyPlain, err := bodyAead.Open(nil, bodyNonce, bodyCipher, nil)
++	if err != nil {
++		return DecodedUDPPacket{}, errors.New("failed to decrypt aes udp body").Base(err)
++	}
++
++	decoded, err := parsePlainUDPPacket(sessionID, packetID, bodyPlain)
++	if err != nil {
++		return DecodedUDPPacket{}, err
++	}
++
++	if decoded.HeaderType != HeaderTypeClient {
++		return DecodedUDPPacket{}, ErrBadHeaderType
++	}
++
 +	if s.Window == nil {
 +		s.Window = new(SlidingWindow)
 +	}
@@ -515,11 +449,19 @@ index 310d3d7..5b796a1 100644
 +	if s.key.user != nil {
 +		s.LastActive.Store(time.Now().Unix())
 +	}
- 
- 	if isNewCipher {
- 		s.clientBodyCipher = bodyAead
++
++	if isNewCipher {
++		s.clientBodyCipher = bodyAead
++	}
++
++	return decoded, nil
++}
++
+ func (s *ServerUDPSession) EnsureServerState(method *CipherMethod, psk []byte) error {
+ 	s.Lock()
+ 	defer s.Unlock()
 diff --git a/proxy/shadowsocks_2022/replay.go b/proxy/shadowsocks_2022/replay.go
-index 056acbb..be2dd27 100644
+index 63fc4b7bcc9f36556e9b3e55dc189d70cebaedd8..72e02a6b6677cba5342b48b478099ea09490b283 100644
 --- a/proxy/shadowsocks_2022/replay.go
 +++ b/proxy/shadowsocks_2022/replay.go
 @@ -91,6 +91,8 @@ type ServerUDPSession struct {
@@ -529,10 +471,42 @@ index 056acbb..be2dd27 100644
 +	key         udpSessionKey
 +	closed      atomic.Bool
  	manager     *UDPSessionManager
- 	link        atomic.Pointer[transport.Link]
+ 	link        atomic.Pointer[buf.Link]
  	timer       *signal.ActivityTimer
-@@ -115,45 +117,57 @@ func (s *ServerUDPSession) AddPacketID(packetID uint64) {
- 	s.Window.Add(packetID)
+@@ -100,15 +102,30 @@ type ServerUDPSession struct {
+ func (s *ServerUDPSession) CheckPacketID(packetID uint64) bool {
+ 	s.Lock()
+ 	defer s.Unlock()
++	if s.Window == nil {
++		s.Window = new(SlidingWindow)
++	}
+ 	return s.Window.Check(packetID)
+ }
+ 
++func (s *ServerUDPSession) AddPacketID(packetID uint64) {
++	s.Lock()
++	defer s.Unlock()
++	if s.Window == nil {
++		s.Window = new(SlidingWindow)
++	}
++	s.Window.Add(packetID)
++}
++
+ func (s *ServerUDPSession) Commit(packetID uint64, bodyAead cipher.AEAD, user *protocol.MemoryUser, userPSK []byte) bool {
+ 	s.Lock()
+ 	defer s.Unlock()
+-	if s.User != nil && user != nil && s.User != user {
++	if s.closed.Load() || s.User != nil && user != nil && s.User != user {
+ 		return false
+ 	}
++	if s.Window == nil {
++		s.Window = new(SlidingWindow)
++	}
+ 	if !s.Window.CheckAndAdd(packetID) {
+ 		return false
+ 	}
+@@ -123,29 +140,33 @@ func (s *ServerUDPSession) Commit(packetID uint64, bodyAead cipher.AEAD, user *p
+ 	return true
  }
  
 +// Managed sessions are keyed by their authenticated credential generation.
@@ -550,12 +524,21 @@ index 056acbb..be2dd27 100644
  
  func NewUDPSessionManager(timeout time.Duration) *UDPSessionManager {
  	return &UDPSessionManager{
--		sessions: utils.NewTypedSyncMap[uint64, *ServerUDPSession](),
-+		sessions: utils.NewTypedSyncMap[udpSessionKey, *ServerUDPSession](),
+-		sessions: &utils.TypedSyncMap[uint64, *ServerUDPSession]{},
++		sessions: &utils.TypedSyncMap[udpSessionKey, *ServerUDPSession]{},
  		timeout:  timeout,
  	}
  }
  
+ func (m *UDPSessionManager) Get(sessionID uint64) *ServerUDPSession {
+-	if s, ok := m.sessions.Load(sessionID); ok {
+-		return s
+-	}
+-	return nil
++	s, _ := m.sessions.Load(udpSessionKey{id: sessionID})
++	return s
+ }
+-
  func (m *UDPSessionManager) GetOrCreate(sessionID uint64) *ServerUDPSession {
  	now := time.Now().Unix()
 -	if s, ok := m.sessions.Load(sessionID); ok {
@@ -564,9 +547,10 @@ index 056acbb..be2dd27 100644
  		s.LastActive.Store(now)
  		return s
  	}
- 
+@@ -153,23 +174,28 @@ func (m *UDPSessionManager) GetOrCreate(sessionID uint64) *ServerUDPSession {
  	s := &ServerUDPSession{
  		SessionID: sessionID,
+ 		Window:    new(SlidingWindow),
 +		key:       key,
  		manager:   m,
  	}
@@ -594,13 +578,12 @@ index 056acbb..be2dd27 100644
  }
  
  func (m *UDPSessionManager) cleanup(now int64) {
-@@ -161,17 +175,44 @@ func (m *UDPSessionManager) cleanup(now int64) {
+@@ -177,16 +203,44 @@ func (m *UDPSessionManager) cleanup(now int64) {
  	if timeoutSec <= 0 {
  		timeoutSec = 60
  	}
 -	m.sessions.Range(func(k uint64, v *ServerUDPSession) bool {
--		if now-v.LastActive.Load() > timeoutSec {
--			m.sessions.Delete(k)
+-		if now-v.LastActive.Load() > timeoutSec && m.sessions.CompareAndDelete(k, v) {
 -			v.Close()
 +	m.sessions.Range(func(key udpSessionKey, s *ServerUDPSession) bool {
 +		if s.LastActive.Load() < now-timeoutSec {
@@ -644,32 +627,46 @@ index 056acbb..be2dd27 100644
  }
  
  func (m *UDPSessionManager) EncodeServerPacket(method *CipherMethod, psk []byte, clientSessionID uint64, dest net.Destination, payload []byte) ([]byte, error) {
+@@ -195,7 +249,12 @@ func (m *UDPSessionManager) EncodeServerPacket(method *CipherMethod, psk []byte,
+ 
+ // Encode on the original session even if its ID is removed or reused during a reply.
+ func (s *ServerUDPSession) encodeReply(method *CipherMethod, psk []byte, dest net.Destination, payload []byte) ([]byte, error) {
+-	s.LastActive.Store(time.Now().Unix())
++	if s.closed.Load() {
++		return nil, ErrInvalidRequest
++	}
++	if s.key.user == nil {
++		s.LastActive.Store(time.Now().Unix())
++	}
+ 	if err := s.EnsureServerState(method, psk); err != nil {
+ 		return nil, err
+ 	}
 diff --git a/proxy/shadowsocks_2022/shadowsocks_2022.go b/proxy/shadowsocks_2022/shadowsocks_2022.go
-index 1556c33..51432e4 100644
+index e243b3226a3b5ae3a45a7de135920303276dccce..7a165b659761ea0f74cfd0a8f0928e96cdb89572 100644
 --- a/proxy/shadowsocks_2022/shadowsocks_2022.go
 +++ b/proxy/shadowsocks_2022/shadowsocks_2022.go
-@@ -2,12 +2,16 @@ package shadowsocks_2022
- 
+@@ -3,6 +3,8 @@ package shadowsocks_2022
  import (
  	"context"
-+	"maps"
+ 	"maps"
 +	"slices"
 +	"time"
  
- 	"github.com/xtls/xray-core/common"
- 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/app/policy"
+ 	"github.com/xtls/xray-core/app/proxyman/inbound"
+@@ -13,6 +15,7 @@ import (
  	"github.com/xtls/xray-core/common/errors"
  	"github.com/xtls/xray-core/common/log"
  	"github.com/xtls/xray-core/common/net"
 +	"github.com/xtls/xray-core/common/protocol"
  	"github.com/xtls/xray-core/common/session"
  	"github.com/xtls/xray-core/common/signal"
- 	"github.com/xtls/xray-core/features/policy"
-@@ -35,11 +39,36 @@ func (s *ServerUDPSession) WriteToClient(b []byte) error {
+ 	"github.com/xtls/xray-core/proxy"
+@@ -37,9 +40,38 @@ func (s *ServerUDPSession) WriteToClient(b []byte) error {
  	return err
  }
  
-+func (s *ServerUDPSession) writeUDPResponse(link *transport.Link, packet []byte) error {
++func (s *ServerUDPSession) writeUDPResponse(link *buf.Link, packet []byte) error {
 +	if s.key.user == nil {
 +		return s.WriteToClient(packet)
 +	}
@@ -687,7 +684,7 @@ index 1556c33..51432e4 100644
 +}
 +
  func (s *ServerUDPSession) Close() {
--	if s.timer != nil {
+-	if s.link.Load() != nil {
 -		s.timer.SetTimeout(0)
 +	s.Lock()
 +	timer := s.timer
@@ -695,17 +692,18 @@ index 1556c33..51432e4 100644
 +	s.Unlock()
 +	if timer != nil {
 +		timer.SetTimeout(0)
- 	}
--	if link := s.link.Load(); link != nil {
++	}
 +	interruptUDPLink(link)
 +}
 +
-+func interruptUDPLink(link *transport.Link) {
++func interruptUDPLink(link *buf.Link) {
 +	if link != nil {
- 		common.Interrupt(link.Reader)
- 		common.Interrupt(link.Writer)
++		common.Interrupt(link.Reader)
++		common.Interrupt(link.Writer)
  	}
-@@ -56,6 +85,9 @@ func (s *ServerUDPSession) EnsureLink(
+ }
+ 
+@@ -54,6 +86,9 @@ func (s *ServerUDPSession) EnsureLink(
  	s.Lock()
  	defer s.Unlock()
  
@@ -715,20 +713,33 @@ index 1556c33..51432e4 100644
  	if link := s.link.Load(); link != nil {
  		s.UpdateConn(conn)
  		return link, nil
-@@ -64,8 +96,10 @@ func (s *ServerUDPSession) EnsureLink(
- 	s.currentConn.Store(conn)
- 
- 	sessCtx, cancel := context.WithCancel(ctx)
--	inbound := session.InboundFromContext(sessCtx)
--	if inbound != nil && s.User != nil {
-+	managed := s.key.user != nil
-+	if managed {
-+		sessCtx = managedUDPRoutingContext(sessCtx, s.User)
-+	} else if inbound := session.InboundFromContext(sessCtx); inbound != nil && s.User != nil {
- 		inbound.User = s.User
+@@ -73,19 +108,14 @@ func (s *ServerUDPSession) EnsureLink(
  	}
+ 	sessCtx, cancel := context.WithCancel(owner)
+ 	sessCtx = c.ContextWithID(sessCtx, c.IDFromContext(ctx))
++	managed := s.key.user != nil
++	// Copy per-packet metadata before handing it to the shared dispatcher.
++	sessCtx = session.ContextWithInbound(sessCtx, session.InboundFromContext(ctx))
++	sessCtx = session.ContextWithOutbounds(sessCtx, session.OutboundsFromContext(ctx))
+ 	if content := session.ContentFromContext(ctx); content != nil {
+-		newContent := *content
+-		newContent.Attributes = maps.Clone(content.Attributes)
+-		sessCtx = session.ContextWithContent(sessCtx, &newContent)
+-	}
+-	inbound := session.InboundFromContext(ctx)
+-	if inbound != nil {
+-		newInbound := *inbound
+-		if s.User != nil {
+-			newInbound.User = s.User
+-		}
+-		sessCtx = session.ContextWithInbound(sessCtx, &newInbound)
++		sessCtx = session.ContextWithContent(sessCtx, content)
+ 	}
++	sessCtx = managedUDPRoutingContext(sessCtx, s.User)
  	var email string
-@@ -81,26 +115,67 @@ func (s *ServerUDPSession) EnsureLink(
+ 	var level uint32
+ 	if s.User != nil {
+@@ -99,29 +129,70 @@ func (s *ServerUDPSession) EnsureLink(
  		Email:  email,
  	})
  
@@ -744,23 +755,25 @@ index 1556c33..51432e4 100644
  	}
  
 -	sessionPolicy := policyManager.ForLevel(level)
+-	// The timer runs this cleanup once, including when cancellation wakes a blocked link.
 -	s.timer = signal.CancelAfterInactivity(sessCtx, func() {
--		if s.manager != nil {
--			s.manager.Delete(s.SessionID)
--		}
--		s.Close()
 +	if managed {
 +		s.link.Store(link)
 +	}
 +	timer := signal.CancelAfterInactivity(sessCtx, func() {
  		cancel()
--	}, sessionPolicy.Timeouts.ConnectionIdle)
--	s.link.Store(link)
+-		if s.manager != nil {
+-			s.manager.sessions.CompareAndDelete(s.SessionID, s)
 +		if managed {
 +			s.Lock()
 +			s.link.CompareAndSwap(link, nil)
 +			s.Unlock()
-+		}
+ 		}
+-		common.Interrupt(link.Reader)
+-		common.Interrupt(link.Writer)
+-	}, sessionPolicy.Timeouts.ConnectionIdle)
+-	s.link.Store(link)
+-	context.AfterFunc(sessCtx, s.Close)
 +		// Managed sessions can reopen a routing link with the same replay
 +		// window when they receive another authenticated packet.
 +		if s.manager != nil && !managed {
@@ -769,6 +782,7 @@ index 1556c33..51432e4 100644
 +		interruptUDPLink(link)
 +	}, idle)
 +	s.timer = timer
++	context.AfterFunc(sessCtx, func() { timer.SetTimeout(0) })
 +	if !managed {
 +		s.link.Store(link)
 +	}
@@ -782,7 +796,9 @@ index 1556c33..51432e4 100644
 +func managedUDPRoutingContext(ctx context.Context, user *protocol.MemoryUser) context.Context {
 +	if inbound := session.InboundFromContext(ctx); inbound != nil {
 +		inboundCopy := *inbound
-+		inboundCopy.User = user
++		if user != nil {
++			inboundCopy.User = user
++		}
 +		ctx = session.ContextWithInbound(ctx, &inboundCopy)
 +	}
 +	outbounds := slices.Clone(session.OutboundsFromContext(ctx))
@@ -805,13 +821,13 @@ index 1556c33..51432e4 100644
  // ResetTCPConn sets SO_LINGER to 0 per SIP022 §3.1.4 to consistently send RST on close
  // when handshake or header validation fails.
  func ResetTCPConn(conn net.Conn) {
-@@ -110,14 +185,14 @@ func ResetTCPConn(conn net.Conn) {
+@@ -131,14 +202,14 @@ func ResetTCPConn(conn net.Conn) {
  	}
  }
  
--func handleUDPResponse(s *ServerUDPSession, link *transport.Link, fallbackDest net.Destination, encode func(dest net.Destination, payload []byte) ([]byte, error)) {
--	defer s.timer.SetTimeout(0)
-+func handleUDPResponse(s *ServerUDPSession, timer *signal.ActivityTimer, link *transport.Link, fallbackDest net.Destination, encode func(dest net.Destination, payload []byte) ([]byte, error)) {
+-func handleUDPResponse(s *ServerUDPSession, link *buf.Link, fallbackDest net.Destination, encode func(dest net.Destination, payload []byte) ([]byte, error)) {
+-	defer s.Close()
++func handleUDPResponse(s *ServerUDPSession, timer *signal.ActivityTimer, link *buf.Link, fallbackDest net.Destination, encode func(dest net.Destination, payload []byte) ([]byte, error)) {
 +	defer timer.SetTimeout(0)
  	for {
  		resMb, err := link.Reader.ReadMultiBuffer()
@@ -823,7 +839,7 @@ index 1556c33..51432e4 100644
  		for i, rb := range resMb {
  			b := rb.Bytes()
  			if encode != nil {
-@@ -130,12 +205,12 @@ func handleUDPResponse(s *ServerUDPSession, link *transport.Link, fallbackDest n
+@@ -151,12 +222,12 @@ func handleUDPResponse(s *ServerUDPSession, link *buf.Link, fallbackDest net.Des
  				if err != nil {
  					continue
  				}

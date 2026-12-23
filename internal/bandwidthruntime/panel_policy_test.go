@@ -90,3 +90,30 @@ func TestAutomaticBandwidthPolicyPhysicalGUIDBinding(t *testing.T) {
 		t.Fatalf("physical peer enrollment = %+v, %v", plan, err)
 	}
 }
+
+func TestDetachedBandwidthAccountPendingUntilPeerConfirmsRemoval(t *testing.T) {
+	row := BandwidthAccount{ID: 17, Email: "detached@example.test"}
+	for _, test := range []struct {
+		name    string
+		ack     acknowledgedBandwidthPolicy
+		pending bool
+	}{
+		{"previous account", acknowledgedBandwidthPolicy{accounts: map[int]enrolledAccount{17: {account: bandwidthexchange.PolicyAccount{Email: row.Email}}}}, true},
+		{"previous email", acknowledgedBandwidthPolicy{emailIDs: map[string]int{row.Email: 18}}, true},
+		{"uncertain account", acknowledgedBandwidthPolicy{uncertain: map[int]struct{}{17: {}}}, true},
+		{"uncertain email", acknowledgedBandwidthPolicy{uncertainEmails: map[string]struct{}{row.Email: {}}}, true},
+		{"confirmed absent", acknowledgedBandwidthPolicy{clientIDs: map[string]struct{}{}}, false},
+		{"never attached", acknowledgedBandwidthPolicy{}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			panel := &PanelRuntime{automaticPolicy: &automaticAuthority{
+				cfg: &PanelConfig{}, endpoints: map[string]string{"node-a": "unused"},
+				desired: map[int]automaticEnrollment{row.ID: {email: row.Email}},
+				ack:     map[string]acknowledgedBandwidthPolicy{"node-a": test.ack},
+			}}
+			if available, pending := panel.ClientBandwidthPolicyStatus(row); available || pending != test.pending {
+				t.Fatalf("available=%t pending=%t, want false/%t", available, pending, test.pending)
+			}
+		})
+	}
+}

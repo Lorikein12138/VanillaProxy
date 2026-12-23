@@ -8,9 +8,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
 	"github.com/xtls/xray-core/infra/conf/serial"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/wireguard"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthchild/launch"
@@ -81,14 +79,14 @@ func TestPatchedWireGuardEnablesGateOnNativeInbound(t *testing.T) {
 	if err := bound.verifyWireGuardPacketGates(ctx, instance); err != nil {
 		t.Fatal(err)
 	}
-	manager := instance.GetFeature(inbound.ManagerType()).(inbound.Manager)
+	manager := instance.Inbound
 	getUser := func(tag, email string) *protocol.MemoryUser {
 		t.Helper()
 		handler, err := manager.GetHandler(ctx, tag)
 		if err != nil {
 			t.Fatal(err)
 		}
-		user := handler.(proxy.GetInbound).GetInbound().(*wireguard.Server).GetUser(ctx, email)
+		user := handler.Proxy.(*wireguard.Server).GetUser(ctx, email)
 		if user == nil {
 			t.Fatalf("missing configured peer %q on %q", email, tag)
 		}

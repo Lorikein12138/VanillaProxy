@@ -72,6 +72,7 @@ type ClientBandwidthService struct{}
 type ClientBandwidthSettings struct {
 	Available       bool     `json:"available"`
 	AccountNodeKeys []string `json:"accountNodeKeys,omitempty"`
+	ProxyNodeKeys   []string `json:"proxyNodeKeys"`
 	Pending         bool     `json:"pending,omitempty"`
 	bandwidthruntime.ClientBandwidthPolicy
 }
@@ -442,16 +443,20 @@ func (ClientBandwidthService) Get(ctx context.Context, panel *bandwidthruntime.P
 		return ClientBandwidthSettings{}, err
 	}
 	maps.Copy(associated, linkedProxy)
-	return clientBandwidthSettings(panel, account, associated), nil
+	return clientBandwidthSettings(panel, account, associated, linkedProxy), nil
 }
 
-func clientBandwidthSettings(panel *bandwidthruntime.PanelRuntime, account bandwidthruntime.BandwidthAccount, associated map[string]struct{}) ClientBandwidthSettings {
+func clientBandwidthSettings(panel *bandwidthruntime.PanelRuntime, account bandwidthruntime.BandwidthAccount, associated, linkedProxy map[string]struct{}) ClientBandwidthSettings {
+	proxyKeys := slices.AppendSeq([]string{}, maps.Keys(linkedProxy))
+	slices.Sort(proxyKeys)
 	available, pending := panel.ClientBandwidthPolicyStatus(account)
 	account.Policy.TotalMode = account.Policy.Mode()
 	return ClientBandwidthSettings{
 		Available:             available,
-		ClientBandwidthPolicy: account.Policy, AccountNodeKeys: slices.Sorted(maps.Keys(associated)),
-		Pending: pending,
+		ClientBandwidthPolicy: account.Policy,
+		AccountNodeKeys:       slices.Sorted(maps.Keys(associated)),
+		ProxyNodeKeys:         proxyKeys,
+		Pending:               pending,
 	}
 }
 
@@ -507,7 +512,7 @@ func (ClientBandwidthService) Save(ctx context.Context, panel *bandwidthruntime.
 			return err
 		}
 		account.Policy = previous
-		settings = clientBandwidthSettings(panel, account, associated)
+		settings = clientBandwidthSettings(panel, account, associated, linkedProxy)
 		return nil
 	})
 	return settings, err
@@ -750,12 +755,6 @@ func requestBandwidthProxyOwnerReconcile(ids ...int) {
 	}
 }
 
-func deleteClientRecords(tx *gorm.DB, ids []int) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	if err := tx.Where("id IN ?", ids).Delete(&model.ClientRecord{}).Error; err != nil {
-		return err
-	}
+func deleteClientBandwidth(tx *gorm.DB, ids []int) error {
 	return tx.Where("client_id IN ?", ids).Delete(&model.ClientBandwidth{}).Error
 }

@@ -863,7 +863,10 @@ func TestReadBandwidthInventoryReflectsCommittedAssociationsAndRates(t *testing.
 	if err := db.Where("client_id = ?", existing.Id).Delete(&model.ClientInbound{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := deleteClientRecords(db, []int{existing.Id}); err != nil {
+	if err := db.Delete(&model.ClientRecord{}, existing.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteClientBandwidth(db, []int{existing.Id}); err != nil {
 		t.Fatal(err)
 	}
 	var next model.ClientRecord
@@ -1216,7 +1219,7 @@ func TestCreateClientBandwidthRetryAfterPartialSuccess(t *testing.T) {
 	// prospective new link must inspect the now-current policy in the writer.
 	for _, inbound := range []*model.Inbound{first, third} {
 		add := &model.Inbound{Id: inbound.Id, Settings: clientsSettings(t, []model.Client{client})}
-		if _, err := svc.addInboundClient(inboundSvc, add, prepared); !errors.Is(err, errInitialClientBandwidthConflict) {
+		if _, err := svc.addInboundClient(inboundSvc, add, false, nil, nil, prepared); !errors.Is(err, errInitialClientBandwidthConflict) {
 			t.Fatalf("stale prepared retry on inbound %d: %v", inbound.Id, err)
 		}
 	}
@@ -1256,7 +1259,7 @@ func TestConcurrentClientBandwidthCreationsKeepWinningPolicy(t *testing.T) {
 	for i := range inbounds {
 		go func() {
 			<-start
-			_, err := svc.addInboundClient(inboundSvc, &model.Inbound{Id: inbounds[i].Id, Settings: settings}, prepared[i])
+			_, err := svc.addInboundClient(inboundSvc, &model.Inbound{Id: inbounds[i].Id, Settings: settings}, false, nil, nil, prepared[i])
 			results <- result{index: i, err: err}
 		}()
 	}
@@ -1287,4 +1290,59 @@ func TestConcurrentClientBandwidthCreationsKeepWinningPolicy(t *testing.T) {
 	if err != nil || !slices.Equal(ids, []int{inbounds[win.index].Id}) {
 		t.Fatalf("losing retry committed the second inbound: %v, %v", ids, err)
 	}
+}
+
+func TestBandwidthSettingsDistinguishProxyAndRegularNodeKeys(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	client := model.ClientRecord{Email: "proxy-keys@example.test", Enable: true, UUID: "11111111-1111-4111-8111-111111111111"}
+	if err := db.Create(&client).Error; err != nil {
+		t.Fatal(err)
+	}
+	local := model.Inbound{Tag: "normal", Port: 21001, Protocol: model.VLESS, Enable: true, Settings: "{}"}
+	remoteID := 23
+	remote := model.Inbound{Tag: "remote", Port: 21002, Protocol: model.VLESS, Enable: true, NodeID: &remoteID, Settings: "{}"}
+	for _, ib := range []*model.Inbound{&local, &remote} {
+		if err := db.Create(ib).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&model.ClientInbound{ClientId: client.Id, InboundId: ib.Id}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := ClientBandwidthService{}
+	check := func(want string) {
+		t.Helper()
+		got, err := svc.Get(t.Context(), nil, client.Email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := svc.Save(t.Context(), nil, client.Email, bandwidthruntime.ClientBandwidthPolicy{TotalBitsPerSecond: 500, NodeBitsPerSecond: map[string]int64{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, result := range []ClientBandwidthSettings{got, saved} {
+			raw, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(result.AccountNodeKeys, []string{"local", "node:23"}) || string(fields["proxyNodeKeys"]) != want {
+				t.Fatalf("account keys %v, proxy keys %s, want local and node:23 with proxy subset %s", result.AccountNodeKeys, fields["proxyNodeKeys"], want)
+			}
+		}
+	}
+	check("[]")
+	proxy := model.Inbound{Tag: "proxy", Port: 21003, Protocol: model.HTTP, Enable: true, Settings: fmt.Sprintf("{\"users\":[{\"user\":\"owner\",\"pass\":\"private\",\"bandwidthClientId\":%d}]}", client.Id)}
+	if err := db.Create(&proxy).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("[\"local\"]")
+	if err := db.Where("inbound_id = ?", local.Id).Delete(&model.ClientInbound{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("[\"local\"]")
 }

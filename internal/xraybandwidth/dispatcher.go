@@ -5,13 +5,13 @@ import (
 	"context"
 	"errors"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 // Gate admits a bounded payload in either direction against the same account.
@@ -70,7 +70,7 @@ func (d *dispatcher) prepare(ctx context.Context) (context.Context, string, erro
 	return context.WithValue(ctx, meteredClient{}, client), client, nil
 }
 
-func (d *dispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d *dispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	ctx, client, err := d.prepare(ctx)
 	if err != nil {
 		return nil, err
@@ -93,15 +93,15 @@ func (d *dispatcher) Dispatch(ctx context.Context, dest net.Destination) (*trans
 	inbound.forwarded = traceCounter(client, &traceUplink)
 	outbound.forwarded = traceCounter(client, &traceDownlink)
 	go func() {
-		if err := d.Dispatcher.DispatchLink(ctx, dest, &transport.Link{Reader: uplinkReader, Writer: outbound}); err != nil {
+		if err := d.Dispatcher.DispatchLink(ctx, dest, &buf.Link{Reader: uplinkReader, Writer: outbound}); err != nil {
 			inbound.Interrupt()
 			outbound.Interrupt()
 		}
 	}()
-	return &transport.Link{Reader: downlinkReader, Writer: inbound}, nil
+	return &buf.Link{Reader: downlinkReader, Writer: inbound}, nil
 }
 
-func (d *dispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d *dispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	ctx, client, err := d.prepare(ctx)
 	if err != nil {
 		return err
@@ -119,7 +119,7 @@ func (d *dispatcher) DispatchLink(ctx context.Context, dest net.Destination, lin
 	writer.forwarded = traceCounter(client, &traceDownlink)
 	defer reader.release()
 	defer writer.cancel()
-	if err := d.Dispatcher.DispatchLink(ctx, dest, &transport.Link{Reader: reader, Writer: writer}); err != nil {
+	if err := d.Dispatcher.DispatchLink(ctx, dest, &buf.Link{Reader: reader, Writer: writer}); err != nil {
 		_ = common.Interrupt(link.Reader)
 		writer.Interrupt()
 		return err

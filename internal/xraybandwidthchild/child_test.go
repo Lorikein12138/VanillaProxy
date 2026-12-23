@@ -95,15 +95,28 @@ func TestReadyRequiresUnchangedNativeConfig(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadConfig(path, digest[:]); err != nil {
+	if _, err := loadConfig(path, digest[:], nil); err != nil {
 		t.Fatal(err)
 	}
+	private := &launch.PrivateConfig{Data: []byte("sensitive-test-value"), SHA256: digest[:]}
+	if _, err := loadConfig(path, digest[:], private); err == nil || !strings.Contains(err.Error(), "private Xray configuration fingerprint") {
+		t.Fatalf("changed private configuration accepted: %v", err)
+	}
+	privateHash := sha256.Sum256(private.Data)
+	private.SHA256 = privateHash[:]
+	if _, err := loadConfig(path, digest[:], private); err == nil || strings.Contains(err.Error(), "sensitive-test-value") {
+		t.Fatal("private parse failure exposed configuration data or was ignored")
+	}
+	private = &launch.PrivateConfig{Data: data, SHA256: digest[:]}
 	data = bytes.Replace(data, []byte(vlessID), []byte("fcd78466-6d89-4f01-a72c-0b4adb15be62"), 1)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadConfig(path, digest[:]); err == nil || !strings.Contains(err.Error(), "changed before startup") {
+	if _, err := loadConfig(path, digest[:], nil); err == nil || !strings.Contains(err.Error(), "changed before startup") {
 		t.Fatalf("changed native configuration accepted: %v", err)
+	}
+	if _, err := loadConfig(path, digest[:], private); err == nil || !strings.Contains(err.Error(), "changed before startup") {
+		t.Fatal("private startup bypassed the redacted file digest")
 	}
 }
 
@@ -382,7 +395,7 @@ func TestBindClientsUsesStaticUsernameAndSS2022Key(t *testing.T) {
 	}
 }
 
-func TestGeneratedMixedExemptionRequiresExactStaticBinding(t *testing.T) {
+func TestGeneratedProxyExemptionRequiresExactStaticBinding(t *testing.T) {
 	const config = `{"inbounds":[
 		{"tag":"http","port":20001,"protocol":"http","settings":{"accounts":[{"user":"client-email","pass":"http-test"}]}},
 		{"tag":"mixed","port":20002,"protocol":"mixed","settings":{"auth":"password","accounts":[{"user":"client-email","pass":"mixed-test"}]}}
@@ -407,7 +420,9 @@ func TestGeneratedMixedExemptionRequiresExactStaticBinding(t *testing.T) {
 	}{
 		{name: "mixed SOCKS", tag: "mixed", protocol: "socks", user: static},
 		{name: "mixed HTTP", tag: "mixed", protocol: "http", user: static},
-		{name: "standalone HTTP", tag: "http", protocol: "http", user: static, wantID: launch.UnmeteredXrayAccountID, wantManaged: true},
+		{name: "standalone HTTP", tag: "http", protocol: "http", user: static},
+		{name: "missing HTTP identity", tag: "http", protocol: "http", wantManaged: true, wantErr: true},
+		{name: "unknown HTTP username", tag: "http", protocol: "http", user: &protocol.MemoryUser{Email: strings.ToUpper(email)}, wantManaged: true, wantErr: true},
 		{name: "missing identity", tag: "mixed", protocol: "socks", wantManaged: true, wantErr: true},
 		{name: "unknown username case", tag: "mixed", protocol: "http", user: &protocol.MemoryUser{Email: strings.ToUpper(email)}, wantManaged: true, wantErr: true},
 		{name: "wrong protocol", tag: "mixed", protocol: protocolSS2022, user: static, wantManaged: true, wantErr: true},
@@ -424,6 +439,14 @@ func TestGeneratedMixedExemptionRequiresExactStaticBinding(t *testing.T) {
 }
 
 func TestRunMetersVLESSOverIPC(t *testing.T) {
+	runMetersVLESSOverIPC(t, false)
+}
+
+func TestRunMetersPrivateConfigOverIPC(t *testing.T) {
+	runMetersVLESSOverIPC(t, true)
+}
+
+func runMetersVLESSOverIPC(t *testing.T, private bool) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	target := listenTCP(t)
@@ -434,7 +457,11 @@ func TestRunMetersVLESSOverIPC(t *testing.T) {
 	t.Setenv("XRAY_LOCATION_ASSET", t.TempDir())
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	config := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[%s],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"ip":["127.0.0.1/32"],"action":"allow"}]}}]}`, vlessInbound(addr.Port))
-	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+	disk := []byte(config)
+	if private {
+		disk = []byte("{\"outbounds\":[{\"protocol\":\"blackhole\"}]}")
+	}
+	if err := os.WriteFile(configPath, disk, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -451,9 +478,16 @@ func TestRunMetersVLESSOverIPC(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Close()
-	handshake, err := json.Marshal(Handshake{
+	params := Handshake{
 		IPC: gate.Info(), Clients: map[string]map[string]string{vlessTag: {email: clientID}},
-	})
+	}
+	if private {
+		diskHash := sha256.Sum256(disk)
+		fullHash := sha256.Sum256([]byte(config))
+		params.ConfigSHA256 = diskHash[:]
+		params.Private = &launch.PrivateConfig{Data: []byte(config), SHA256: fullHash[:]}
+	}
+	handshake, err := json.Marshal(params)
 	if err != nil {
 		t.Fatal(err)
 	}

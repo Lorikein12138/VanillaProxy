@@ -16,51 +16,10 @@ import (
 	"time"
 )
 
-var ErrUdpPayloadTooLarge = errors.New("tuic socks: UDP packet exceeds the maximum SOCKS datagram size")
-
 const maxSocksUdpDatagramSize = 65507
 
-func ValidateRelayEmail(email string) error {
-	if len(email) == 0 || len(email) > 255 {
-		return errors.New("TUIC client email must contain 1 to 255 UTF-8 bytes")
-	}
-	return nil
-}
-
 // SocksRelay describes the loopback SOCKS5 endpoint where decrypted TUIC traffic is forwarded.
-type SocksRelay struct {
-	Gate      *RelayGate
-	InboundID int
-	Addr      string // e.g. "127.0.0.1:63201"
-	Password  string // internal shared password for the SOCKS inbound
-
-	// RequireBoundUDP requires a loopback relay with password authentication
-	// for TCP and UDP, and advertises the actual UDP socket in UDP ASSOCIATE.
-	RequireBoundUDP bool
-}
-
-// CountingConn wraps a net.Conn and tracks bytes read and written atomically.
-type CountingConn struct {
-	net.Conn
-	bytesRead    *atomic.Int64
-	bytesWritten *atomic.Int64
-}
-
-func (c *CountingConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if n > 0 && c.bytesRead != nil {
-		c.bytesRead.Add(int64(n))
-	}
-	return n, err
-}
-
-func (c *CountingConn) Write(p []byte) (int, error) {
-	n, err := c.Conn.Write(p)
-	if n > 0 && c.bytesWritten != nil {
-		c.bytesWritten.Add(int64(n))
-	}
-	return n, err
-}
+type SocksRelay Relay
 
 // DialTCP establishes a SOCKS5 CONNECT tunnel to the target address on behalf of user.
 func (r *SocksRelay) DialTCP(ctx context.Context, user string, target *Address) (net.Conn, error) {
@@ -555,126 +514,9 @@ func readSocks5Addr(r io.Reader, atyp byte) (netip.Addr, error) {
 	}
 }
 
-// halfCloseIdle bounds how long the surviving direction of a half-closed pair
-// may sit idle, so a peer that vanished mid-transfer cannot pin it forever.
-const halfCloseIdle = 2 * time.Minute
+const SOCKSBasePort = RelayBasePort
 
-type closeWriter interface {
-	CloseWrite() error
-}
-
-type readDeadliner interface {
-	SetReadDeadline(t time.Time) error
-}
-
-type guardedReader struct {
-	r     io.Reader
-	dl    readDeadliner
-	armed atomic.Bool
-}
-
-func newGuardedReader(r io.Reader) *guardedReader {
-	gr := &guardedReader{r: r}
-	if dl, ok := r.(readDeadliner); ok {
-		gr.dl = dl
-	}
-	return gr
-}
-
-func (g *guardedReader) Read(p []byte) (int, error) {
-	if g.armed.Load() && g.dl != nil {
-		_ = g.dl.SetReadDeadline(time.Now().Add(halfCloseIdle))
-	}
-	return g.r.Read(p)
-}
-
-func (g *guardedReader) arm() {
-	g.armed.Store(true)
-	if g.dl != nil {
-		_ = g.dl.SetReadDeadline(time.Now().Add(halfCloseIdle))
-	}
-}
-
-// PipeBiDirectional pipes data between two connections and tracks byte counts in each direction.
-func PipeBiDirectional(a, b io.ReadWriteCloser, upCounter, downCounter *atomic.Int64) {
-	PipeBiDirectionalContext(context.Background(), a, b, upCounter, downCounter)
-}
-
-func PipeBiDirectionalContext(ctx context.Context, a, b io.ReadWriteCloser, upCounter, downCounter *atomic.Int64) {
-	pipeBiDirectionalContext(ctx, a, b, upCounter, downCounter, nil)
-}
-
-func pipeBiDirectionalContext(ctx context.Context, a, b io.ReadWriteCloser, upCounter, downCounter *atomic.Int64, gate func(context.Context, int) error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	closeConns := func() { _ = a.Close(); _ = b.Close() }
-	stop := context.AfterFunc(ctx, closeConns)
-	defer stop()
-	ga := newGuardedReader(a)
-	gb := newGuardedReader(b)
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	pipe := func(dst io.Writer, dstGuard *guardedReader, src *guardedReader, counter *atomic.Int64) {
-		defer wg.Done()
-		buf := make([]byte, 32*1024)
-		for {
-			n, err := src.Read(buf)
-			if n > 0 {
-				if gate != nil && gate(ctx, n) != nil {
-					cancel()
-					break
-				}
-				if counter != nil {
-					counter.Add(int64(n))
-				}
-				if _, werr := dst.Write(buf[:n]); werr != nil {
-					cancel()
-					break
-				}
-			}
-			if err != nil {
-				if !errors.Is(err, io.EOF) {
-					cancel()
-				}
-				break
-			}
-		}
-		if cw, ok := dst.(closeWriter); ok {
-			_ = cw.CloseWrite()
-		} else if closer, ok := dst.(io.Closer); ok {
-			_ = closer.Close()
-		}
-		dstGuard.arm()
-	}
-
-	// a -> b (upload: client to upstream)
-	go pipe(b, gb, ga, upCounter)
-	// b -> a (download: upstream to client)
-	go pipe(a, ga, gb, downCounter)
-
-	wg.Wait()
-	_ = a.Close()
-	_ = b.Close()
-}
-
-// SOCKSBasePort is the first loopback port used for a TUIC inbound's
-// internal Xray SOCKS5 relay inbound.
-const SOCKSBasePort = 64000
-
-// relayPortSlots is how many ids fit in the TUIC relay port window (64001..65000).
-const relayPortSlots = 1000
-
-// SOCKSPortForInbound derives one inbound's loopback SOCKS5 relay port from
-// its id, bounded within the dedicated range 64001..65000 so it never collides
-// with AmneziaWG (65101..65535), API (62789), or node egress (62800..63800).
-func SOCKSPortForInbound(inboundID int) int {
-	if inboundID <= 0 {
-		return SOCKSBasePort + 1
-	}
-	return SOCKSBasePort + 1 + (inboundID-1)%relayPortSlots
-}
+func SOCKSPortForInbound(inboundID int) int { return RelayPortForInbound(inboundID) }
 
 var (
 	socksPasswordOnce sync.Once

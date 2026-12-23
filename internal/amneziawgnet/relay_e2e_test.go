@@ -20,6 +20,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
+	"github.com/mhsanaei/3x-ui/v3/internal/testport"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 )
 
@@ -293,15 +294,10 @@ func testSocksRelayAgainstRealXray(t *testing.T, bin string, requireBoundUDP boo
 		t.Fatal("bound relay traffic skipped the bandwidth gate")
 	}
 
-	wantUp := fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail)
-	wantDown := fmt.Sprintf("user>>>%s>>>traffic>>>downlink", wantEmail)
-	log := xrayLog.waitForCounters(wantUp, wantDown)
-	if !strings.Contains(log, wantUp) {
-		t.Errorf("xray log missing uplink stats counter %q\nfull log:\n%s", wantUp, log)
-	}
-	if !strings.Contains(log, wantDown) {
-		t.Errorf("xray log missing downlink stats counter %q\nfull log:\n%s", wantDown, log)
-	}
+	waitForXrayCounters(t, &xrayLog,
+		fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail),
+		fmt.Sprintf("user>>>%s>>>traffic>>>downlink", wantEmail),
+	)
 }
 
 // TestManagerEnsureAutomaticallyWiresRelay is Phase 3's own real proof: unlike
@@ -482,10 +478,23 @@ func TestManagerEnsureAutomaticallyWiresRelay(t *testing.T) {
 		t.Errorf("TCP echo = %q, want %q", buf, tcpMsg)
 	}
 
-	wantUp := fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail)
-	log := xrayLog.waitForCounters(wantUp)
-	if !strings.Contains(log, wantUp) {
-		t.Errorf("xray log missing uplink stats counter %q (Manager.Ensure's automatic relay wiring may not be attributing traffic correctly)\nfull log:\n%s", wantUp, log)
+	waitForXrayCounters(t, &xrayLog, fmt.Sprintf("user>>>%s>>>traffic>>>uplink", wantEmail))
+}
+
+func waitForXrayCounters(t *testing.T, log *syncBuffer, counters ...string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for _, counter := range counters {
+		for {
+			output := log.String()
+			if strings.Contains(output, counter) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("xray log missing stats counter %q\nfull log:\n%s", counter, output)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 }
 
@@ -597,25 +606,6 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 	return s.buf.Write(p)
 }
 
-// Xray logs asynchronously. Keep it alive until attribution reaches the log.
-func (s *syncBuffer) waitForCounters(counters ...string) string {
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		log := s.String()
-		complete := true
-		for _, counter := range counters {
-			if !strings.Contains(log, counter) {
-				complete = false
-				break
-			}
-		}
-		if complete || time.Now().After(deadline) {
-			return log
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -624,45 +614,21 @@ func (s *syncBuffer) String() string {
 
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return testport.TCP(t)
 }
 
 // freeUDPPort asks the OS for a free loopback UDP port: a fixed one sits in the
 // Linux ephemeral range, where any concurrent :0 socket can already hold it.
 func freeUDPPort(tb testing.TB) int {
 	tb.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		tb.Fatal(err)
-	}
-	defer pc.Close()
-	return pc.LocalAddr().(*net.UDPAddr).Port
+	return testport.UDP(tb)
 }
 
 // freeTCPUDPPort finds a loopback port free for both protocols, since a port
 // forward binds a TCP and a UDP listener on the same number.
 func freeTCPUDPPort(t *testing.T) int {
 	t.Helper()
-	for range 20 {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := l.Addr().(*net.TCPAddr).Port
-		pc, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port))
-		l.Close()
-		if err == nil {
-			pc.Close()
-			return port
-		}
-	}
-	t.Fatal("no loopback port free for both TCP and UDP")
-	return 0
+	return testport.TCPAndUDP(t)
 }
 
 func waitForPort(t *testing.T, port int) {

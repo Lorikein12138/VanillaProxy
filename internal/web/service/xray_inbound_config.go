@@ -8,6 +8,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/maskcompat"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/streamcompat"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -229,12 +230,13 @@ func (s *InboundService) buildGeneratedXrayInboundWithExcluded(tx *gorm.DB, inbo
 
 		dropEmptyRandPackets(stream["finalmask"])
 
-		if dropped := stripIncompleteXmcMasks(stream); dropped > 0 {
-			logger.Warningf("Inbound %q: dropping %d XMC finalmask mask(s) without complete Minecraft profiles — reconfigure them to restore the obfuscation (see XTLS/Xray-core#6487)", inbound.Tag, dropped)
+		if dropped, reason := stripRefusedXmcMasks(stream); dropped > 0 {
+			logger.Warningf("Inbound %q: dropping %d refused XMC masks: %v", inbound.Tag, dropped, reason)
 		}
 
 		// A row that skipped the save path can still carry an xdns shape older than 26.10.10.
 		maskcompat.UpgradeLegacyXdns(stream["finalmask"])
+		streamcompat.ReplaceRefusedValues(stream)
 
 		// xray-core v26.6.22 (#6258) renamed the XHTTP session keys and
 		// kept no fallback. Lift legacy sessionPlacement/sessionKey onto the

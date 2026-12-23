@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
@@ -19,13 +20,14 @@ type managed struct {
 }
 
 type Manager struct {
-	mu             sync.Mutex
-	servers        map[int]*managed
-	lastStartErr   map[int]string
-	pendingTraffic map[string]ClientTrafficDelta
-	bandwidthWait  func(context.Context, string, int) error
-	resolveAccount func(string) (string, bool)
-	started        bool
+	credentialEpoch atomic.Uint64
+	mu              sync.Mutex
+	servers         map[int]*managed
+	lastStartErr    map[int]string
+	pendingTraffic  map[string]ClientTrafficDelta
+	bandwidthWait   func(context.Context, string, int) error
+	resolveAccount  func(string) (string, bool)
+	started         bool
 }
 
 var (
@@ -44,6 +46,9 @@ func GetManager() *Manager {
 	return managerInstance
 }
 
+// CredentialEpoch changes around each credential inventory mutation.
+func (m *Manager) CredentialEpoch() uint64 { return m.credentialEpoch.Load() }
+
 func (m *Manager) HasRunning() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -55,9 +60,23 @@ func (m *Manager) HasRunning() bool {
 	return false
 }
 
+// HasClient checks the live authentication registries, including runtime-only users.
+func (m *Manager) HasClient(email string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, mg := range m.servers {
+		if mg.server != nil && mg.server.IsRunning() && mg.server.users.hasClient(email) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) Ensure(inst Instance) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	return m.ensureLocked(inst)
 }
 
@@ -138,14 +157,14 @@ func (m *Manager) reportStartErrorLocked(inst Instance, err error) {
 
 func (m *Manager) startLocked(inst Instance, bindings bandwidthClients) (*Server, error) {
 	port := SOCKSPortForInbound(inst.Id)
-	relay := &SocksRelay{
+	relay := &Relay{
 		Gate:      ManagedRelayGate(port),
 		InboundID: inst.Id,
 		Addr:      fmt.Sprintf("127.0.0.1:%d", port),
-		Password:  SocksPassword(),
 	}
 	var resolve func([16]byte, string) (string, bool)
 	if m.bandwidthWait != nil {
+		relay.Password = SocksPassword()
 		if err := requireManagedRelayPassword(relay.Password); err != nil {
 			return nil, err
 		}
@@ -266,6 +285,8 @@ func (m *Manager) AddTestTraffic(id int, email string, up, down int64) bool {
 func (m *Manager) Remove(id int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	m.removeLocked(id)
 }
 
@@ -280,6 +301,8 @@ func (m *Manager) removeLocked(id int) {
 func (m *Manager) Reconcile(desired []Instance) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 
 	desiredMap := make(map[int]Instance, len(desired))
 	for _, inst := range desired {
@@ -300,6 +323,8 @@ func (m *Manager) Reconcile(desired []Instance) {
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	for _, mg := range m.servers {
 		m.stopAndDrainLocked(mg)
 	}

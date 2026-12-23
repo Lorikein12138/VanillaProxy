@@ -10,10 +10,7 @@ import (
 	xserial "github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/infra/conf/serial"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/masque"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidthcore"
@@ -70,17 +67,17 @@ func TestPatchedMASQUEEnablesGateOnNativeInbound(t *testing.T) {
 	if err := bound.verifyMASQUEPacketGates(ctx, instance); err != nil {
 		t.Fatal(err)
 	}
-	manager := instance.GetFeature(inbound.ManagerType()).(inbound.Manager)
+	manager := instance.Inbound
 	handler, err := manager.GetHandler(ctx, masqueTestTag)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := handler.(proxy.GetInbound).GetInbound().(*masque.Server)
+	server := handler.Proxy.(*masque.Server)
 	user := server.GetUser(ctx, strings.ToLower(masqueUser))
 	if user == nil || user.Email != masqueUser {
 		t.Fatal("native MASQUE did not preserve the configured username")
 	}
-	dispatcher := instance.GetFeature(routing.DispatcherType()).(interface {
+	dispatcher := instance.Dispatcher.(interface {
 		VanillaProxyWaitMASQUEPacket(context.Context, int) error
 	})
 	packetCtx := session.ContextWithInbound(ctx, &session.Inbound{Tag: masqueTestTag, Name: protocolMASQUE, User: user})

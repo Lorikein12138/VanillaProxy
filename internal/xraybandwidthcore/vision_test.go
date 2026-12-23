@@ -533,7 +533,7 @@ func startVisionWire(t *testing.T, ctx context.Context, options visionWireOption
 			accountID = visionTestUUID
 		}
 		clientConfig := &conf.VLessOutboundConfig{
-			Address:    &conf.Address{Address: xnet.LocalHostIP},
+			Address:    conf.Address{Address: xnet.LocalHostIP},
 			Port:       uint16(relayAddress.Port),
 			Email:      options.email,
 			Id:         accountID,
@@ -554,7 +554,7 @@ func startVisionWire(t *testing.T, ctx context.Context, options visionWireOption
 	})
 	config.Outbound = []*core.OutboundHandlerConfig{{
 		ProxySettings: serial.ToTypedMessage(&freedom.Config{
-			FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+			Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 		}),
 	}}
 	server, err := NewWithManagedVLESS(ctx, config, resolve, gate, []string{"managed"})

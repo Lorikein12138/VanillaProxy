@@ -409,7 +409,7 @@ func bandwidthXrayClients(inbound xray.InboundConfig) ([]string, error) {
 		emails := make([]string, 0, len(users))
 		passwords := make(map[string]struct{}, len(users))
 		for _, user := range users {
-			if user == nil || user.Password == "" || user.Flow != "" {
+			if user == nil || user.Password == "" {
 				return nil, errors.New("managed Trojan requires password credentials without flow")
 			}
 			if _, duplicate := passwords[user.Password]; duplicate {

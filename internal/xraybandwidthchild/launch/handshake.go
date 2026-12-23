@@ -30,6 +30,13 @@ type SidecarRelay struct {
 	Accounts  map[string]string `json:"accounts"`
 }
 
+// PrivateConfig transports an OpenVPN bridge configuration only over stdin.
+// ConfigSHA256 on Handshake independently authenticates the redacted file.
+type PrivateConfig struct {
+	Data   []byte `json:"data"`
+	SHA256 []byte `json:"sha256"`
+}
+
 // Handshake is sent as a single JSON document over child stdin, followed by
 // EOF. Clients maps inbound tags and authenticated emails to canonical IDs
 // or UnmeteredXrayAccountID.
@@ -38,6 +45,7 @@ type Handshake struct {
 	Clients      map[string]map[string]string `json:"clients"`
 	Relays       map[string]SidecarRelay      `json:"relays,omitempty"`
 	Generated    map[string]bool              `json:"generated,omitempty"`
+	Private      *PrivateConfig               `json:"private,omitempty"`
 	ConfigSHA256 []byte                       `json:"configSHA256,omitempty"`
 	Ready        *Ready                       `json:"ready,omitempty"`
 }

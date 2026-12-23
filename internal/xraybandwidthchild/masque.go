@@ -5,8 +5,6 @@ import (
 	"fmt"
 
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/masque"
 )
 
@@ -29,19 +27,15 @@ func (b bindings) verifyMASQUEPacketGates(ctx context.Context, instance *core.In
 		if bound.protocol != protocolMASQUE {
 			continue
 		}
-		manager, ok := instance.GetFeature(inbound.ManagerType()).(inbound.Manager)
-		if !ok {
+		manager := instance.Inbound
+		if manager == nil {
 			return fmt.Errorf("managed MASQUE inbound %q has no Xray inbound manager", tag)
 		}
 		handler, err := manager.GetHandler(ctx, tag)
 		if err != nil {
 			return fmt.Errorf("find managed MASQUE inbound %q: %w", tag, err)
 		}
-		native, ok := handler.(proxy.GetInbound)
-		if !ok {
-			return fmt.Errorf("managed MASQUE inbound %q has no native proxy", tag)
-		}
-		server, ok := native.GetInbound().(*masque.Server)
+		server, ok := handler.Proxy.(*masque.Server)
 		if !ok {
 			return fmt.Errorf("managed MASQUE inbound %q did not construct a native MASQUE server", tag)
 		}

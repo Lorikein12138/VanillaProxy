@@ -23,7 +23,7 @@ import (
 )
 
 // Server is an in-process native Go TUIC v5 server terminating QUIC
-// and bridging decrypted TCP/UDP into a local SOCKS5 inbound.
+// and bridging decrypted TCP/UDP into a loopback inbound of Xray.
 type Server struct {
 	id                int
 	tag               atomic.Pointer[string]
@@ -36,7 +36,7 @@ type Server struct {
 	pendingUdpBudget      pendingUdpBudget
 
 	users           *UserRegistry
-	relay           *SocksRelay
+	relay           *Relay
 	bandwidth       func(context.Context, string, int) error
 	bandwidthClient func([16]byte, string) (string, bool)
 
@@ -66,7 +66,7 @@ type Server struct {
 var errBandwidthClientUnbound = errors.New("tuic: authenticated client has no bandwidth binding")
 
 // NewServer creates a new TUIC v5 Server instance.
-func NewServer(inst Instance, relay *SocksRelay) (*Server, error) {
+func NewServer(inst Instance, relay *Relay) (*Server, error) {
 	return NewServerWithBandwidth(inst, relay, nil, nil)
 }
 
@@ -77,7 +77,7 @@ func NewServer(inst Instance, relay *SocksRelay) (*Server, error) {
 // and returns nil only when the specified number of bytes may be forwarded.
 func NewServerWithBandwidth(
 	inst Instance,
-	relay *SocksRelay,
+	relay *Relay,
 	gate func(context.Context, string, int) error,
 	resolve func([16]byte, string) (string, bool),
 ) (*Server, error) {
@@ -697,7 +697,7 @@ func (s *Server) handleBiStream(
 				return
 			}
 		}
-		socksConn, err := s.relay.DialTCP(ctx, user.Email, target)
+		relayConn, err := s.relay.DialTCP(ctx, user.Email, target)
 		if err != nil {
 			s.logLimited(tuicLogWarn, "tcp-relay", 30*time.Second, "TCP relay failed: %v", err)
 			return
@@ -708,7 +708,7 @@ func (s *Server) handleBiStream(
 		if s.bandwidth != nil {
 			gate = func(ctx context.Context, n int) error { return s.waitBandwidth(ctx, user, n) }
 		}
-		pipeBiDirectionalContext(ctx, tcpRelayStream{stream}, socksConn, &user.Traffic.BytesUp, &user.Traffic.BytesDown, gate)
+		pipeBiDirectionalContext(ctx, tcpRelayStream{stream}, relayConn, &user.Traffic.BytesUp, &user.Traffic.BytesDown, gate)
 		s.logf(tuicLogDebug, "TCP relay closed")
 	}
 }
@@ -725,7 +725,7 @@ const (
 )
 
 type udpRelaySession struct {
-	relay             *SocksUDPSession
+	relay             *UDPSession
 	responseTransport uint8
 }
 
@@ -748,8 +748,8 @@ type packetReassembler struct {
 const MaxTimeoutSeconds = 86400
 
 const (
-	maxSafeUdpRelayPacketSize   = maxSocksUdpDatagramSize - 262
-	maxLegacyUdpRelayPacketSize = maxSocksUdpDatagramSize
+	maxSafeUdpRelayPacketSize   = maxUdpDatagramSize - 262
+	maxLegacyUdpRelayPacketSize = maxUdpDatagramSize
 	maxUdpRelayPacketSize       = maxSafeUdpRelayPacketSize
 	maxPendingPacketAssemblies  = 32
 	packetAssemblyTimeout       = 10 * time.Second
@@ -972,7 +972,7 @@ func (s *Server) forwardUDPPacket(
 }
 
 func (s *Server) drainUDPRelay(ctx context.Context, conn *quic.Conn, user *User, assocID uint16, association *udpAssociation, udpAssociations *udpAssociationRegistry, relayWg *sync.WaitGroup) {
-	dial := func(ctx context.Context) (*SocksUDPSession, error) {
+	dial := func(ctx context.Context) (*UDPSession, error) {
 		if s.bandwidth != nil {
 			if _, ok := s.bandwidthClientID(user); !ok {
 				return nil, errBandwidthClientUnbound

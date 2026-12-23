@@ -21,8 +21,17 @@ import (
 )
 
 func TestGeneratedMixedBandwidthOverLoopback(t *testing.T) {
+	testGeneratedProxyBandwidthOverLoopback(t, "mixed", []string{"socks5", "http"})
+}
+
+func TestGeneratedHTTPBandwidthOverLoopback(t *testing.T) {
+	testGeneratedProxyBandwidthOverLoopback(t, "http", []string{"http"})
+}
+
+func testGeneratedProxyBandwidthOverLoopback(t *testing.T, protocol string, schemes []string) {
+	t.Helper()
 	const (
-		tag       = "generated-mixed"
+		tag       = "generated-proxy"
 		unlimited = "unlimited-user"
 		limited   = "limited-user"
 		denied    = "denied-user"
@@ -47,11 +56,11 @@ func TestGeneratedMixedBandwidthOverLoopback(t *testing.T) {
 	addr := reservation.Addr().(*net.TCPAddr)
 	config, err := serial.LoadJSONConfig(strings.NewReader(fmt.Sprintf(`{
 		"log":{"loglevel":"none"},
-		"inbounds":[{"tag":%q,"listen":"127.0.0.1","port":%d,"protocol":"mixed","settings":{
+		"inbounds":[{"tag":%q,"listen":"127.0.0.1","port":%d,"protocol":%q,"settings":{
 			"auth":"password","accounts":[{"user":%q,"pass":%q},{"user":%q,"pass":%q},{"user":%q,"pass":%q}]
 		}}],
 		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]
-	}`, tag, addr.Port, unlimited, password, limited, password, denied, password)))
+	}`, tag, addr.Port, protocol, unlimited, password, limited, password, denied, password)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +95,7 @@ func TestGeneratedMixedBandwidthOverLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, scheme := range []string{"socks5", "http"} {
+	for _, scheme := range schemes {
 		t.Run(scheme, func(t *testing.T) {
 			for _, tc := range []struct {
 				name, user, pass string
@@ -128,7 +137,7 @@ func TestGeneratedMixedBandwidthOverLoopback(t *testing.T) {
 					}
 					if tc.wantTarget {
 						if err != nil {
-							t.Fatalf("HTTPS through Mixed failed: %v (unexpected permit calls: %d)", err, unexpectedCalls.Load()-unexpected)
+							t.Fatalf("HTTPS through generated proxy failed: %v (unexpected permit calls: %d)", err, unexpectedCalls.Load()-unexpected)
 						}
 						body, err := io.ReadAll(response.Body)
 						if err != nil || response.StatusCode != http.StatusOK || string(body) != download {
@@ -142,10 +151,10 @@ func TestGeneratedMixedBandwidthOverLoopback(t *testing.T) {
 						t.Fatalf("HTTPS target requests = %d, want %d", got, requests)
 					}
 					if tc.permit != nil && tc.permit.Load() <= permitBytes {
-						t.Fatal("managed Mixed did not request a bandwidth permit")
+						t.Fatal("managed proxy did not request a bandwidth permit")
 					}
 					if tc.permit == nil && allowedBytes.Load()+deniedBytes.Load() != totalPermitBytes {
-						t.Fatal("Mixed unexpectedly requested a bandwidth permit")
+						t.Fatal("proxy unexpectedly requested a bandwidth permit")
 					}
 					if got := unexpectedCalls.Load() - unexpected; got != 0 {
 						t.Fatalf("unexpected bandwidth permit calls = %d", got)

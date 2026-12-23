@@ -115,5 +115,22 @@ func (panel *PanelRuntime) ClientBandwidthPolicyStatus(row BandwidthAccount) (av
 	automatic.mu.RLock()
 	defer automatic.mu.RUnlock()
 	ready := automatic.desired != nil && automatic.confirmed(row.ID, plan, true)
-	return plan.available && ready, len(plan.peers) != 0 && !ready
+	if ready {
+		return plan.available, false
+	}
+	if len(plan.peers) != 0 {
+		return false, true
+	}
+	// The final attachment can be removed before its old node receives the
+	// revocation. Show pending while there is evidence of an outstanding policy.
+	for _, ack := range automatic.ack {
+		_, applied := ack.accounts[row.ID]
+		_, emailApplied := ack.emailIDs[row.Email]
+		_, uncertain := ack.uncertain[row.ID]
+		_, emailUncertain := ack.uncertainEmails[row.Email]
+		if applied || emailApplied || uncertain || emailUncertain {
+			return false, true
+		}
+	}
+	return false, false
 }

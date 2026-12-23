@@ -5,15 +5,15 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
 	httpproxy "github.com/xtls/xray-core/proxy/http"
 	ss2022 "github.com/xtls/xray-core/proxy/shadowsocks_2022"
 	"github.com/xtls/xray-core/proxy/socks"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"golang.org/x/text/cases"
 	"google.golang.org/protobuf/proto"
@@ -162,7 +162,7 @@ func (d guardStaticDispatcher) authorize(ctx context.Context) (context.Context, 
 	return session.ContextWithInbound(ctx, &snapshot), nil
 }
 
-func (d guardStaticDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d guardStaticDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	ctx, err := d.authorize(ctx)
 	if err != nil {
 		return nil, err
@@ -170,7 +170,7 @@ func (d guardStaticDispatcher) Dispatch(ctx context.Context, dest net.Destinatio
 	return d.Dispatcher.Dispatch(ctx, dest)
 }
 
-func (d guardStaticDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d guardStaticDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	ctx, err := d.authorize(ctx)
 	if err != nil {
 		return err
