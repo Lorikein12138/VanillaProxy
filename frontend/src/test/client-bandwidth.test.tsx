@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ThemeProvider } from '@/hooks/useTheme';
 import { AntdRootConfig } from '@/i18n/AntdRootConfig';
@@ -31,6 +31,19 @@ const policy = {
 
 const bandwidthPath = (email: string) =>
   `/panel/api/clients/${encodeURIComponent(email)}/bandwidth`;
+
+function mockClientPosts(savePolicy: Msg | (() => Promise<Msg>) = new Msg(true)) {
+  return vi.spyOn(HttpUtil, 'post').mockImplementation(async (path) => {
+    if (path === '/panel/api/setting/defaultSettings') {
+      return new Msg(true, '', { datepicker: 'gregorian' });
+    }
+    if (/^\/panel\/api\/clients\/(hwids|ips)\/[^/]+$/.test(path)) return new Msg(true, '', []);
+    if (path.endsWith('/bandwidth')) {
+      return typeof savePolicy === 'function' ? savePolicy() : savePolicy;
+    }
+    throw new Error(`Unexpected POST ${path}`);
+  });
+}
 
 function renderEdit(attachedIds = [1, 2, 3, 4, 5, 8], inboundOptions?: InboundOption[]) {
   const save = vi.fn().mockResolvedValue({ success: true });
@@ -92,7 +105,19 @@ function renderCreate() {
   return { save, close };
 }
 describe('client bandwidth policy', () => {
-  afterEach(() => vi.restoreAllMocks());
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  beforeEach(() => {
+    mockClientPosts();
+    vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(true, '', []));
+    vi.stubGlobal('fetch', fetch.mockClear().mockRejectedValue(new Error('Unexpected request')));
+  });
+  afterEach(async () => {
+    // Unmount the modal and flush React's pending work before restoring HTTP.
+    await act(async () => cleanup());
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['create', undefined],
@@ -127,7 +152,7 @@ describe('client bandwidth policy', () => {
 
   it('sends the new client and its bandwidth policy in a single save', async () => {
     const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(false));
-    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
+    const post = mockClientPosts();
     const { save, close } = renderCreate();
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
     editRate(await customTotal(), '8');
@@ -182,7 +207,7 @@ describe('client bandwidth policy', () => {
     vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
       path === bandwidthPath(client.email) ? new Msg(true, '', capped) : new Msg(false),
     );
-    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
+    const post = mockClientPosts();
     const { save, close } = renderEdit();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
@@ -210,7 +235,7 @@ describe('client bandwidth policy', () => {
         ? new Msg(true, '', { ...policy, totalMode: 'unlimited', pending: true })
         : new Msg(false),
     );
-    const post = vi.spyOn(HttpUtil, 'post');
+    const post = mockClientPosts();
     const { close } = renderEdit();
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
     await screen.findByText('Saved policy is waiting for automatic nodes to confirm it.');
@@ -231,7 +256,7 @@ describe('client bandwidth policy', () => {
       if (path === bandwidthPath(client.email)) return new Msg(true, '', mapped);
       return new Msg(false);
     });
-    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', mapped));
+    const post = mockClientPosts(new Msg(true, '', mapped));
     const { save, close } = renderEdit([]);
 
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
@@ -252,7 +277,7 @@ describe('client bandwidth policy', () => {
       if (path === bandwidthPath(client.email)) return new Msg(true, '', policy);
       return new Msg(false);
     });
-    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', policy));
+    const post = mockClientPosts(new Msg(true, '', policy));
     const { save, close } = renderEdit();
 
     expect(get).not.toHaveBeenCalledWith(bandwidthPath(client.email), undefined, expect.anything());
@@ -293,10 +318,7 @@ describe('client bandwidth policy', () => {
       .fn()
       .mockResolvedValueOnce(new Msg(false, 'Policy storage is unavailable'))
       .mockResolvedValueOnce(new Msg(true, '', policy));
-    const post = vi.spyOn(HttpUtil, 'post').mockImplementation(async (path) => {
-      if (path.endsWith('/bandwidth')) return savePolicy();
-      return new Msg(false);
-    });
+    const post = mockClientPosts(savePolicy);
     const { save, close } = renderEdit();
     const nextEmail = 'renamed+user@example.com';
 
@@ -331,7 +353,7 @@ describe('client bandwidth policy', () => {
       }
       return new Msg(false);
     });
-    vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(false));
+    mockClientPosts(new Msg(false));
     const queryClient = makeTestQueryClient();
     const tree = (open: boolean, record: typeof client) => (
       <QueryClientProvider client={queryClient}>
@@ -391,7 +413,7 @@ describe('client bandwidth policy', () => {
         if (path === bandwidthPath(client.email)) return new Msg(true, '', linkedPolicy);
         return new Msg(false);
       });
-      const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', policy));
+      const post = mockClientPosts(new Msg(true, '', policy));
       const { save, close } = renderEdit();
       fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
       editRate(await customTotal(), '3');
@@ -430,7 +452,7 @@ describe('client bandwidth policy', () => {
       if (path === bandwidthPath(client.email)) return new Msg(true, '', policy);
       return new Msg(false);
     });
-    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true, '', policy));
+    const post = mockClientPosts(new Msg(true, '', policy));
     const { save, close } = renderEdit();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
@@ -474,7 +496,7 @@ describe('client bandwidth policy', () => {
       if (path === bandwidthPath(client.email)) return new Msg(true, '', linkedPolicy);
       return new Msg(false);
     });
-    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
+    const post = mockClientPosts();
     const { save, close } = renderEdit([1], []);
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
     editRate(await customTotal(), '3');
@@ -498,7 +520,7 @@ describe('client bandwidth policy', () => {
       if (path === bandwidthPath(client.email)) return new Msg(true, '', linkedPolicy);
       return new Msg(false);
     });
-    const post = vi.spyOn(HttpUtil, 'post').mockResolvedValue(new Msg(true));
+    const post = mockClientPosts();
     const { save } = renderEdit(
       [1],
       [{ id: 2, protocol: 'vless', enable: true, bandwidthNodeKey: 'node:12' }],
@@ -508,6 +530,7 @@ describe('client bandwidth policy', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Basics' }));
     fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Could not load the bandwidth policy.');
     await waitFor(() =>
       expect(screen.getByRole('tab', { name: 'Bandwidth', selected: true })).toBeTruthy(),
     );
@@ -520,12 +543,14 @@ describe('client bandwidth policy', () => {
       if (path === bandwidthPath(client.email)) return new Msg(true, '', policy);
       return new Msg(false);
     });
+    const post = mockClientPosts();
     const { save } = renderEdit();
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
     editRate(await customTotal(), '1');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await screen.findByText('A node bandwidth cap cannot exceed the total bandwidth cap.');
+    expect(post.mock.calls.some(([path]) => path === bandwidthPath(client.email))).toBe(false);
     expect(save).not.toHaveBeenCalled();
   });
 });

@@ -271,8 +271,7 @@ func TestBandwidthManagedRuntimeIsolatesStoredInbounds(t *testing.T) {
 	if _, _, err := prepareBandwidthXrayConfigForRuntime(false, generated, panel.AccountID, panel.AutomaticAccountLookup()); err == nil || !strings.Contains(err.Error(), "unique non-empty inbound tags") {
 		t.Fatalf("runtime failed to refuse duplicate tags: %v", err)
 	}
-	release()
-	runGeneratedBandwidthChild(t, prepared, bindings, "", func(context.Context, string, int) error { return nil })
+	runGeneratedBandwidthChild(t, prepared, bindings, release, "", func(context.Context, string, int) error { return nil })
 }
 
 func TestBandwidthManagedRuntimeIsolatesNativeInboundErrors(t *testing.T) {
@@ -340,8 +339,7 @@ func TestBandwidthManagedRuntimeIsolatesNativeInboundErrors(t *testing.T) {
 	if after, err := settings.GetXrayConfigTemplate(); err != nil || after != string(stored) {
 		t.Fatalf("runtime isolation changed the stored template: %v", err)
 	}
-	release()
-	runGeneratedBandwidthChild(t, prepared, bindings, "", func(context.Context, string, int) error { return nil })
+	runGeneratedBandwidthChild(t, prepared, bindings, release, "", func(context.Context, string, int) error { return nil })
 }
 
 func TestBandwidthManagedIdleFollowsDesiredInbounds(t *testing.T) {
