@@ -79,6 +79,12 @@ func createNetTUNWithBandwidth(localAddresses []netip.Addr, mtu int, bandwidth *
 	if bandwidth == nil {
 		dev.incomingPacket = make(chan *buffer.View, tunQueueDepth)
 	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = dev.Close()
+		}
+	}()
 	sackEnabledOpt := tcpip.TCPSACKEnabled(true)
 	if err := dev.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &sackEnabledOpt); err != nil {
 		return nil, nil, fmt.Errorf("amneziawgnet: enable TCP SACK: %s", err)
@@ -136,6 +142,7 @@ func createNetTUNWithBandwidth(localAddresses []netip.Addr, mtu int, bandwidth *
 		dev.stack.AddRoute(tcpip.Route{Destination: header.IPv6EmptySubnet, NIC: 1})
 	}
 	dev.events <- awgtun.EventUp
+	ok = true
 	return dev, dev.stack, nil
 }
 

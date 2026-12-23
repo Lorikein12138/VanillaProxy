@@ -350,6 +350,13 @@ func validateBandwidthAPIRoutes(config *xray.Config) error {
 // restartBandwidthXray runs exclusively under the Xray lifecycle lock.
 func (s *XrayService) restartBandwidthXray(node *managedBandwidthNode, config *xray.Config, force bool, automatic func(string, string, string) (string, bool), inventory *bandwidthSidecarInventory) (err error) {
 	defer func() {
+		if err != nil || node.xrayIdle.Load() {
+			releaseIdleOpenVPNLocked()
+		} else {
+			panelOpenVPN.Apply(config.OpenVPN)
+		}
+	}()
+	defer func() {
 		if err != nil {
 			current := currentXrayProcess()
 			stopBandwidthRelays(current)
@@ -360,7 +367,7 @@ func (s *XrayService) restartBandwidthXray(node *managedBandwidthNode, config *x
 			}
 			node.xrayPolicyReady = false
 			node.xrayIdle.Store(false)
-			xrayState.holdBack(err.Error())
+			xrayState.setMismatchCause(err.Error())
 		}
 	}()
 	prepared, bindings, err := prepareBandwidthXrayConfigForRuntime(node.panel.AllowsUnmeteredXrayAccounts(), config, node.panel.AccountID, automatic)
@@ -396,7 +403,6 @@ func (s *XrayService) restartBandwidthXray(node *managedBandwidthNode, config *x
 		node.xrayRelays = nil
 		node.xraySidecars = inventory
 		node.xrayPolicyAccounts = nil
-		s.xrayAPI.StatsLastValues = nil
 		node.xrayIdle.Store(true)
 		return nil
 	}
@@ -415,7 +421,7 @@ func (s *XrayService) restartBandwidthXray(node *managedBandwidthNode, config *x
 				}
 				node.xraySidecars = inventory
 			}
-			xrayState.holdBack("")
+			xrayState.setMismatchCause("")
 			if inventory == nil {
 				s.reconcileBandwidthAmneziaWG()
 			}
@@ -437,7 +443,6 @@ func (s *XrayService) restartBandwidthXray(node *managedBandwidthNode, config *x
 		}
 	}
 	xrayState.replace(nil)
-	s.xrayAPI.StatsLastValues = nil
 	if err := next.Start(); err != nil {
 		if next.IsRunning() {
 			unpublishedBandwidthXray = next
@@ -538,12 +543,13 @@ func (s *XrayService) ApplyBandwidthXrayPolicy(ctx context.Context, panel *bandw
 			process := currentXrayProcess()
 			stopBandwidthRelays(process)
 			if process != nil && process.IsRunning() {
-				if stopErr := process.Stop(); stopErr != nil && !errors.Is(stopErr, ErrXrayNotRunning) {
+				if _, stopErr := s.stopAndCheckCoreExit(process); stopErr != nil && !errors.Is(stopErr, ErrXrayNotRunning) {
 					err = errors.Join(err, stopErr)
 				}
 			}
+			releaseIdleOpenVPNLocked()
 			node.xrayIdle.Store(false)
-			xrayState.holdBack(err.Error())
+			xrayState.setMismatchCause(err.Error())
 		}
 	}()
 	if err != nil {
@@ -587,6 +593,7 @@ func (s *XrayService) ApplyBandwidthXrayPolicy(ctx context.Context, panel *bandw
 	if err != nil {
 		return nil, err
 	}
+	defer panelOpenVPN.Release(config.OpenVPN)
 	if err := s.restartBandwidthXray(node, config, restartRequested != nil || dropSessions, automatic, inventory); err != nil {
 		return nil, err
 	}

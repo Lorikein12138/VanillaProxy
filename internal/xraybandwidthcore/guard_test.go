@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,24 +14,23 @@ import (
 	"github.com/xtls/xray-core/app/proxyman"
 	_ "github.com/xtls/xray-core/app/proxyman/inbound"
 	_ "github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
 	"github.com/xtls/xray-core/proxy/vless/encoding"
 	vlessinbound "github.com/xtls/xray-core/proxy/vless/inbound"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	httpheader "github.com/xtls/xray-core/transport/internet/headers/http"
 	"github.com/xtls/xray-core/transport/internet/headers/noop"
+	tcp "github.com/xtls/xray-core/transport/internet/raw"
 	"github.com/xtls/xray-core/transport/internet/reality"
-	"github.com/xtls/xray-core/transport/internet/tcp"
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -54,12 +54,12 @@ func TestManagedVLESSWrapsSelectedHandler(t *testing.T) {
 		t.Fatal("constructor changed the caller's config")
 	}
 
-	manager := instance.GetFeature(inbound.ManagerType()).(inbound.Manager)
+	manager := instance.Inbound
 	managed, err := manager.GetHandler(ctx, "managed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := managed.(proxy.GetInbound).GetInbound()
+	handler := managed.Proxy
 	if _, ok := handler.(*guardedVLESS); !ok {
 		t.Fatalf("managed handler = %T", handler)
 	}
@@ -70,7 +70,7 @@ func TestManagedVLESSWrapsSelectedHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := stock.(proxy.GetInbound).GetInbound().(*vlessinbound.Handler); !ok {
+	if _, ok := stock.Proxy.(*vlessinbound.Handler); !ok {
 		t.Fatal("stock handler was wrapped")
 	}
 	if !proto.Equal(stock.ProxySettings(), original.Inbound[1].ProxySettings) {
@@ -322,12 +322,12 @@ func TestManagedVLESSVisionTLSAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = instance.Close() })
-			manager := instance.GetFeature(inbound.ManagerType()).(inbound.Manager)
+			manager := instance.Inbound
 			handler, err := manager.GetHandler(ctx, "managed")
 			if err != nil {
 				t.Fatal(err)
 			}
-			users := handler.(proxy.GetInbound).GetInbound().(proxy.UserManager)
+			users := handler.Proxy.(proxy.UserManager)
 			for _, dynamic := range []struct {
 				account *vless.Account
 				want    string
@@ -399,17 +399,21 @@ func TestManagedVLESSREALITYEncryptionAdmission(t *testing.T) {
 	}
 }
 
-func TestManagedVLESSMarkerRequiresMatchingConstructorState(t *testing.T) {
-	ctx := session.ContextWithInbound(t.Context(), &session.Inbound{Tag: "managed"})
-	marker := wrapperspb.Bytes([]byte("managed"))
-	if _, err := common.CreateObject(ctx, marker); err == nil {
-		t.Fatal("accepted marker without a constructor")
+func TestManagedVLESSRequiresMatchingConstructorState(t *testing.T) {
+	settings := &vlessinbound.Config{}
+	config := managedInbound{proxy: settings, installed: new(atomic.Bool)}
+	build := func() (proxy.Inbound, error) {
+		t.Fatal("invalid managed settings reached native constructor")
+		return nil, nil
 	}
-	ctx = context.WithValue(ctx, managedInboundsKey{}, managedInboundConfigs{"managed": {proxy: &vlessinbound.Config{}}})
-	for _, marker := range []*wrapperspb.BytesValue{wrapperspb.Bytes(nil), wrapperspb.Bytes([]byte("other"))} {
-		if _, err := common.CreateObject(ctx, marker); err == nil {
-			t.Fatal("accepted marker with missing or mismatched tag")
+	for _, tag := range []string{"", "managed"} {
+		if _, err := newGuardedInbound(tag, config, wrapperspb.Bytes([]byte(tag)), build, nil); err == nil {
+			t.Fatal("accepted marker with missing or mismatched constructor configuration")
 		}
+	}
+	config.installed.Store(true)
+	if _, err := newGuardedInbound("managed", config, settings, build, nil); err == nil {
+		t.Fatal("accepted a second handler for a managed tag")
 	}
 }
 
@@ -469,7 +473,7 @@ func TestManagedVLESSGuardAllowsMuxOnlyForExemptAccounts(t *testing.T) {
 			if test.inbound != nil {
 				ctx = session.ContextWithInbound(ctx, test.inbound)
 			}
-			link := &transport.Link{}
+			link := &buf.Link{}
 			native := &guardTestDispatcher{link: link}
 			resolveForInbound := func(ctx context.Context, user *protocol.MemoryUser) (string, bool, error) {
 				inbound := session.InboundFromContext(ctx)
@@ -496,19 +500,19 @@ func TestManagedVLESSGuardAllowsMuxOnlyForExemptAccounts(t *testing.T) {
 
 type guardTestDispatcher struct {
 	routing.Dispatcher
-	link       *transport.Link
-	passedLink *transport.Link
+	link       *buf.Link
+	passedLink *buf.Link
 	dest       xnet.Destination
 	calls      int
 }
 
-func (d *guardTestDispatcher) Dispatch(_ context.Context, dest xnet.Destination) (*transport.Link, error) {
+func (d *guardTestDispatcher) Dispatch(_ context.Context, dest xnet.Destination) (*buf.Link, error) {
 	d.calls++
 	d.dest = dest
 	return d.link, nil
 }
 
-func (d *guardTestDispatcher) DispatchLink(_ context.Context, dest xnet.Destination, link *transport.Link) error {
+func (d *guardTestDispatcher) DispatchLink(_ context.Context, dest xnet.Destination, link *buf.Link) error {
 	d.calls++
 	d.dest = dest
 	d.passedLink = link

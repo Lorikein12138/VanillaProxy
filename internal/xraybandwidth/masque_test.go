@@ -12,7 +12,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/proxy/masque"
-	"github.com/xtls/xray-core/transport"
 )
 
 func TestMASQUEPacketGateAndFlowIdentity(t *testing.T) {
@@ -20,7 +19,7 @@ func TestMASQUEPacketGateAndFlowIdentity(t *testing.T) {
 	inbound := &session.Inbound{Tag: "tag", Name: "masque", User: user}
 	ctx := session.ContextWithInbound(t.Context(), inbound)
 	dest := net.TCPDestination(net.DomainAddress("example.test"), 443)
-	link := &transport.Link{
+	link := &buf.Link{
 		Reader: readerFunc(func() (buf.MultiBuffer, error) {
 			return buf.MultiBuffer{testBuffer(5)}, nil
 		}),
@@ -29,8 +28,8 @@ func TestMASQUEPacketGateAndFlowIdentity(t *testing.T) {
 			return nil
 		}),
 	}
-	var passed *transport.Link
-	base := testDispatcher{dispatchLink: func(_ context.Context, _ net.Destination, got *transport.Link) error {
+	var passed *buf.Link
+	base := testDispatcher{dispatchLink: func(_ context.Context, _ net.Destination, got *buf.Link) error {
 		passed = got
 		mb, err := got.Reader.ReadMultiBuffer()
 		if err != nil {

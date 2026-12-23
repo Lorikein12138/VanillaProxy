@@ -158,9 +158,9 @@ func TestBandwidthManagedServiceBuildsSidecarOnlyInventory(t *testing.T) {
 func TestBandwidthManagedSidecarRelayTrustBoundary(t *testing.T) {
 	resolve := func(email string) (string, bool) { return "shared", email == "Case@example.test" }
 	cfg := &xray.Config{}
-	if err := injectTuicRelay(cfg, []tuic.Instance{{
+	if err := injectTuicRelayForMode(cfg, []tuic.Instance{{
 		Id: 7, Tag: "generated-tuic", Clients: []tuic.TuicClientSettings{{Email: "Case@example.test"}},
-	}}); err != nil {
+	}}, true); err != nil {
 		t.Fatal(err)
 	}
 	original := cfg.InboundConfigs[0]

@@ -9,15 +9,17 @@ import (
 	stdnet "net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/proxy"
 	httpproxy "github.com/xtls/xray-core/proxy/http"
 	"github.com/xtls/xray-core/proxy/hysteria"
@@ -28,12 +30,11 @@ import (
 	"github.com/xtls/xray-core/proxy/vless"
 	vlessinbound "github.com/xtls/xray-core/proxy/vless/inbound"
 	vmessinbound "github.com/xtls/xray-core/proxy/vmess/inbound"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet"
 	"github.com/xtls/xray-core/transport/internet/headers/noop"
+	tcp "github.com/xtls/xray-core/transport/internet/raw"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"github.com/xtls/xray-core/transport/internet/tcp"
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -42,48 +43,39 @@ import (
 )
 
 type (
-	managedInboundsKey struct{}
-	managedInbound     struct {
-		proxy    proto.Message
-		hysteria *hysteriaListenConfig
-		vision   bool
+	managedInbound struct {
+		installed *atomic.Bool
+		proxy     proto.Message
+		hysteria  *hysteriaListenConfig
+		vision    bool
 	}
 )
 type managedInboundConfigs map[string]managedInbound
 
-func init() {
-	// The pinned Xray distribution has no factory for BytesValue. The marker
-	// carries the tag and can only resolve a config authorized by this constructor.
-	common.Must(common.RegisterConfig((*wrapperspb.BytesValue)(nil), newGuardedInbound))
-}
-
-func newGuardedInbound(ctx context.Context, settings any) (any, error) {
-	marker := settings.(*wrapperspb.BytesValue)
-	tag := string(marker.GetValue())
-	inbound := session.InboundFromContext(ctx)
-	configs, _ := ctx.Value(managedInboundsKey{}).(managedInboundConfigs)
-	config := configs[tag]
-	if tag == "" || inbound == nil || inbound.Tag != tag || config.proxy == nil {
-		return nil, errors.New("invalid internal managed inbound marker")
+func newGuardedInbound(tag string, config managedInbound, settings proto.Message, build func() (proxy.Inbound, error), resolve xraybandwidth.ResolveClient) (proxy.Inbound, error) {
+	if tag == "" || config.proxy == nil || !proto.Equal(config.proxy, settings) || config.installed == nil || !config.installed.CompareAndSwap(false, true) {
+		return nil, errors.New("invalid or repeated managed inbound configuration")
 	}
-
-	if config.hysteria != nil {
-		return newGuardedHysteria(ctx, config)
-	}
-	native, err := common.CreateObject(ctx, config.proxy)
+	native, err := build()
 	if err != nil {
 		return nil, err
+	}
+	if config.hysteria != nil {
+		server, ok := native.(*hysteria.Server)
+		if !ok {
+			return nil, errors.New("Xray Hysteria factory returned an unexpected type")
+		}
+		return &guardedHysteria{Server: server}, nil
 	}
 	if _, vless := config.proxy.(*vlessinbound.Config); vless {
 		handler, ok := native.(*vlessinbound.Handler)
 		if !ok {
 			return nil, errors.New("Xray VLESS factory returned an unexpected type")
 		}
-		options, _ := ctx.Value(dispatcherOptionsKey{}).(dispatcherOptions)
 		return &guardedVLESS{
 			Handler:  handler,
 			vision:   config.vision,
-			allowMux: allowExemptVLESSMux(tag, options.resolve),
+			allowMux: allowExemptVLESSMux(tag, resolve),
 		}, nil
 	}
 	switch config.proxy.(type) {
@@ -94,8 +86,7 @@ func newGuardedInbound(ctx context.Context, settings any) (any, error) {
 	}
 }
 
-// guardInbounds replaces selected proxy settings on the constructor's
-// private config copy. Keep stock handlers and settings for the other inbounds.
+// Validate every managed configuration before Xray constructs any handlers.
 func guardInbounds(config *core.Config, tags ManagedInboundTags) (managedInboundConfigs, error) {
 	markerType := serial.GetMessageType(&wrapperspb.BytesValue{})
 	vlessType := serial.GetMessageType(&vlessinbound.Config{})
@@ -153,8 +144,8 @@ func guardInbounds(config *core.Config, tags ManagedInboundTags) (managedInbound
 		if err != nil {
 			return nil, fmt.Errorf("managed Xray inbound %q: %w", tag, err)
 		}
+		guarded.installed = new(atomic.Bool)
 		configs[tag] = guarded
-		inbound.ProxySettings = serial.ToTypedMessage(wrapperspb.Bytes([]byte(tag)))
 	}
 	for tag := range selected {
 		if _, exists := configs[tag]; !exists {
@@ -265,7 +256,7 @@ func ValidManagedREALITYServer(config *reality.Config) bool {
 }
 
 func validManagedVLESSRawTCP(stream *internet.StreamConfig) bool {
-	if stream.GetEffectiveProtocol() != "tcp" || len(stream.GetTcpmasks()) != 0 {
+	if stream.GetEffectiveProtocol() != "raw" || len(stream.GetTcpmasks()) != 0 {
 		return false
 	}
 	transport, err := stream.GetEffectiveTransportSettings()
@@ -364,20 +355,29 @@ func allowExemptVLESSMux(tag string, resolve xraybandwidth.ResolveClient) func(c
 	}
 }
 
-// Match Xray's inbound mux sentinel before it can reattach an existing XUDP link.
+// VanillaProxyCheckMux is called before VLESS and VMess create a native
+// multiplex worker, including before a worker can reattach an XUDP link.
+func (d guardMuxDispatcher) VanillaProxyCheckMux(ctx context.Context) error {
+	if d.allowMux != nil && d.allowMux(ctx) {
+		return nil
+	}
+	return errManagedVLESSMux
+}
+
+// Also reject the mux sentinel on protocols that route it as a destination.
 func isMuxDestination(dest net.Destination) bool {
 	return dest.Address != nil && dest.Address.Family().IsDomain() && dest.Address.Domain() == "v1.mux.cool"
 }
 
-func (d guardMuxDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
-	if isMuxDestination(dest) && (d.allowMux == nil || !d.allowMux(ctx)) {
+func (d guardMuxDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
+	if isMuxDestination(dest) && d.VanillaProxyCheckMux(ctx) != nil {
 		return nil, errManagedVLESSMux
 	}
 	return d.Dispatcher.Dispatch(ctx, dest)
 }
 
-func (d guardMuxDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
-	if isMuxDestination(dest) && (d.allowMux == nil || !d.allowMux(ctx)) {
+func (d guardMuxDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
+	if isMuxDestination(dest) && d.VanillaProxyCheckMux(ctx) != nil {
 		return errManagedVLESSMux
 	}
 	return d.Dispatcher.DispatchLink(ctx, dest, link)

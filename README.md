@@ -89,4 +89,4 @@ docker compose ps
 
 ## 上游与许可
 
-VanillaProxy 基于 [MHSanaei/3x-ui](https://github.com/MHSanaei/3x-ui) 二次开发，采用 [GNU GPL v3](LICENSE) 许可证。版本号采用 `v<上游版本>-r<修订号>`，例如 `v3.12.0-r1` 表示基于 3x-ui 3.12.0 的第一个修订版。
+VanillaProxy 基于 [MHSanaei/3x-ui](https://github.com/MHSanaei/3x-ui) 二次开发，采用 [GNU GPL v3](LICENSE) 许可证。版本号采用 `v<上游版本>-r<修订号>`，例如 `v3.13.0-r1` 表示基于 3x-ui 3.13.0 的第一个修订版。

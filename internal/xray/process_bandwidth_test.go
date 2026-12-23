@@ -86,7 +86,7 @@ func TestBandwidthProcessCommand(t *testing.T) {
 		if bytes.Contains(configData, []byte(base64.StdEncoding.EncodeToString(ready.Nonce))) {
 			t.Fatal("readiness nonce is present in the generated config")
 		}
-		cmd, err := p.command(configPath, ready, configData)
+		cmd, err := p.command(configPath, ready, configData, nil)
 		if err != nil {
 			t.Fatalf("construct metered Xray command: %v", err)
 		}
@@ -118,6 +118,32 @@ func TestBandwidthProcessCommand(t *testing.T) {
 	}
 }
 
+func TestBandwidthPrivateConfigUsesOnlyStdin(t *testing.T) {
+	p, err := NewProcessWithBandwidth(&Config{}, launch.Handshake{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, private := []byte("redacted"), []byte("private-bridge-password")
+	cmd, err := p.command("config.json", nil, disk, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(cmd.Args, " "), string(private)) || cmd.Env != nil {
+		t.Fatal("private configuration escaped stdin")
+	}
+	var got launch.Handshake
+	if err := json.NewDecoder(cmd.Stdin).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	diskHash, privateHash := sha256.Sum256(disk), sha256.Sum256(private)
+	if !bytes.Equal(got.ConfigSHA256, diskHash[:]) || got.Private == nil || !bytes.Equal(got.Private.SHA256, privateHash[:]) || !bytes.Equal(got.Private.Data, private) {
+		t.Fatal("private configuration and disk snapshot do not have independent fingerprints")
+	}
+	if _, err := p.command("config.json", nil, disk, make([]byte, launch.MaxHandshakeSize)); err == nil {
+		t.Fatal("oversized private configuration escaped the handshake size limit")
+	}
+}
+
 func TestBandwidthProcessRejectsOversizedHandshake(t *testing.T) {
 	handshake := launch.Handshake{IPC: bandwidthipc.Info{Token: strings.Repeat("x", launch.MaxHandshakeSize)}}
 	if p, err := NewProcessWithBandwidth(&Config{}, handshake); p != nil || err == nil {
@@ -130,7 +156,7 @@ func TestStockProcessCommand(t *testing.T) {
 	t.Setenv("XUI_BIN_FOLDER", dir)
 	configPath := filepath.Join(dir, "config.json")
 	p := NewProcess(&Config{})
-	cmd, err := p.command(configPath, nil, nil)
+	cmd, err := p.command(configPath, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("construct stock Xray command: %v", err)
 	}

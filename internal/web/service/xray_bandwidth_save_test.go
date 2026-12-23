@@ -226,9 +226,8 @@ func TestSaveBandwidthGeneratedPanelFieldsReachPrivateChild(t *testing.T) {
 		t.Fatalf("generated config omitted expected listeners: %v", resolved)
 	}
 	_, wireGuardPatched := any((*wireguard.Server)(nil)).(interface{ VanillaProxyWireGuardPacketGateV1() })
-	release()
 	if !wireGuardPatched {
-		runGeneratedBandwidthChild(t, prepared, bindings, "requires the patched native WireGuard packet gate", func(context.Context, string, int) error { return nil })
+		runGeneratedBandwidthChild(t, prepared, bindings, release, "requires the patched native WireGuard packet gate", func(context.Context, string, int) error { return nil })
 		inbounds := prepared.InboundConfigs[:0]
 		for _, inbound := range prepared.InboundConfigs {
 			if inbound.Protocol != "wireguard" {
@@ -238,7 +237,7 @@ func TestSaveBandwidthGeneratedPanelFieldsReachPrivateChild(t *testing.T) {
 		prepared.InboundConfigs = inbounds
 		delete(bindings, "panel-wg")
 	}
-	runGeneratedBandwidthChild(t, prepared, bindings, "", func(context.Context, string, int) error { return nil })
+	runGeneratedBandwidthChild(t, prepared, bindings, release, "", func(context.Context, string, int) error { return nil })
 }
 
 func TestSavedGeneratedInboundsUseAcknowledgedUnmeteredPolicy(t *testing.T) {
@@ -279,7 +278,6 @@ func TestSavedGeneratedInboundsUseAcknowledgedUnmeteredPolicy(t *testing.T) {
 					]}`,
 				},
 			}
-			release()
 			if err := (&XraySettingService{}).SaveXraySetting(string(mustJSON(t, template))); err != nil {
 				t.Fatal(err)
 			}
@@ -336,7 +334,7 @@ func TestSavedGeneratedInboundsUseAcknowledgedUnmeteredPolicy(t *testing.T) {
 			if _, err := panel.Node().NewManagedXrayWithRelays(prepared, bindings, relays); err == nil {
 				t.Fatal("unmetered account was accepted on a sidecar relay")
 			}
-			runGeneratedBandwidthChild(t, prepared, bindings, "", func(context.Context, string, int) error { return nil })
+			runGeneratedBandwidthChild(t, prepared, bindings, release, "", func(context.Context, string, int) error { return nil })
 		})
 	}
 }

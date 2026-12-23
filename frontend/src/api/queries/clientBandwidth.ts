@@ -12,6 +12,7 @@ const clientBandwidthPolicySchema = z.object({
 const clientBandwidthSchema = clientBandwidthPolicySchema.extend({
   available: z.boolean(),
   accountNodeKeys: z.array(z.string()).optional(),
+  proxyNodeKeys: z.array(z.string()).optional(),
   pending: z.boolean().optional(),
 });
 

@@ -636,7 +636,7 @@ func authTestConfigAtPort(port xnet.Port, proxyConfig proto.Message) *core.Confi
 	config := newGuardTestConfig()
 	config.Inbound = []*core.InboundHandlerConfig{inbound}
 	config.Outbound = []*core.OutboundHandlerConfig{{
-		ProxySettings: serial.ToTypedMessage(&freedom.Config{FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}}}),
+		ProxySettings: serial.ToTypedMessage(&freedom.Config{Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}}}),
 	}}
 	return config
 }

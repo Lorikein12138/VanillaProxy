@@ -25,7 +25,7 @@ import (
 	vlessout "github.com/xtls/xray-core/proxy/vless/outbound"
 	"github.com/xtls/xray-core/transport/internet"
 	hytransport "github.com/xtls/xray-core/transport/internet/hysteria"
-	_ "github.com/xtls/xray-core/transport/internet/tcp"
+	_ "github.com/xtls/xray-core/transport/internet/raw"
 	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
@@ -220,7 +220,7 @@ func TestVLESSAndHysteria2ShareTCPBudget(t *testing.T) {
 	}
 }
 
-func wireConfigs(t *testing.T, email string) (server, vl, hy *core.Config, releasePorts func()) {
+func wireConfigs(t testing.TB, email string) (server, vl, hy *core.Config, releasePorts func()) {
 	t.Helper()
 	const (
 		vlessID = "1ebb16a5-d32a-45bf-9d3a-0ada9d8789c0"
@@ -285,7 +285,7 @@ func wireConfigs(t *testing.T, email string) (server, vl, hy *core.Config, relea
 		},
 		Outbound: []*core.OutboundHandlerConfig{{
 			ProxySettings: serial.ToTypedMessage(&freedom.Config{
-				FinalRules: []*freedom.FinalRuleConfig{{Action: freedom.RuleAction_Allow}},
+				Firewall: []*freedom.FirewallConfig{{Action: freedom.RuleAction_Allow}},
 			}),
 		}},
 	}
@@ -317,7 +317,7 @@ func wireHysteriaStream(auth string, security *tls.Config) *internet.StreamConfi
 	}
 }
 
-func listenWireTCP(t *testing.T) *net.TCPListener {
+func listenWireTCP(t testing.TB) *net.TCPListener {
 	t.Helper()
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: xnet.LocalHostIP.IP()})
 	if err != nil {
@@ -326,7 +326,7 @@ func listenWireTCP(t *testing.T) *net.TCPListener {
 	return listener
 }
 
-func startWireCore(t *testing.T, instance *core.Instance) {
+func startWireCore(t testing.TB, instance *core.Instance) {
 	t.Helper()
 	t.Cleanup(func() { _ = instance.Close() })
 	if err := instance.Start(); err != nil {

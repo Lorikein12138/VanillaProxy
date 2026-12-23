@@ -13,9 +13,6 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -42,14 +39,14 @@ func TestNewPreservesStockConfigAndReplacesOnlyDispatcher(t *testing.T) {
 	if !proto.Equal(config, original) {
 		t.Fatal("metered constructor changed the caller's config")
 	}
-	if instance.GetFeature(outbound.ManagerType()) == nil {
+	if instance.Outbound == nil {
 		t.Fatal("missing configured outbound manager")
 	}
-	if _, ok := instance.GetFeature(stats.ManagerType()).(*appstats.Manager); !ok {
+	if instance.Stats == nil {
 		t.Fatal("missing configured stats service")
 	}
-	route, ok := instance.GetFeature(routing.DispatcherType()).(routing.Dispatcher)
-	if !ok {
+	route := instance.Dispatcher
+	if route == nil {
 		t.Fatal("missing dispatcher")
 	}
 	if _, err := route.Dispatch(ctx, net.Destination{}); !errors.Is(err, blocked) {
@@ -60,7 +57,7 @@ func TestNewPreservesStockConfigAndReplacesOnlyDispatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = stock.Close() })
-	if _, ok := stock.GetFeature(routing.DispatcherType()).(*dispatcher.DefaultDispatcher); !ok {
+	if _, ok := stock.Dispatcher.(*dispatcher.DefaultDispatcher); !ok {
 		t.Fatal("metered constructor altered stock dispatcher registration")
 	}
 }

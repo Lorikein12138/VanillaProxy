@@ -5,48 +5,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/xtls/xray-core/app/dispatcher"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/proxyman/inbound"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/proxy"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/xraybandwidth"
 )
-
-type dispatcherOptionsKey struct{}
-
-type dispatcherOptions struct {
-	config  *dispatcher.Config
-	resolve xraybandwidth.ResolveClient
-	wait    xraybandwidth.Gate
-}
-
-func init() {
-	// Xray uses the serialized protobuf type to select an app factory. Its
-	// pinned distribution does not register Empty as an app. This marker
-	// exists only in the private in-memory copy of the core configuration.
-	common.Must(common.RegisterConfig((*emptypb.Empty)(nil), func(ctx context.Context, _ any) (any, error) {
-		options, ok := ctx.Value(dispatcherOptionsKey{}).(dispatcherOptions)
-		if !ok {
-			return nil, errors.New("Xray metered dispatcher requires constructor options")
-		}
-		// Let Xray register its own feature dependencies and preserve its
-		// private state such as the optional FakeDNS engine.
-		base, err := common.CreateObject(ctx, options.config)
-		if err != nil {
-			return nil, err
-		}
-		native, ok := base.(routing.Dispatcher)
-		if !ok {
-			return nil, errors.New("Xray dispatcher factory returned an unexpected type")
-		}
-		return xraybandwidth.Wrap(native, options.resolve, options.wait)
-	}))
-}
 
 // New returns an unstarted Xray instance with the native dispatcher wrapped.
 // The data paths that bypass Xray routing need their own enforcement before a
@@ -109,14 +80,42 @@ func NewWithManagedInbounds(ctx context.Context, config *core.Config, resolve xr
 		return nil, fmt.Errorf("decode Xray dispatcher configuration: %w", err)
 	}
 	copy := proto.CloneOf(config)
-	copy.App[index] = marker
 	managed, err := guardInbounds(copy, tags)
 	if err != nil {
 		return nil, err
 	}
-	ctx = context.WithValue(ctx, managedInboundsKey{}, managed)
-	ctx = context.WithValue(ctx, dispatcherOptionsKey{}, dispatcherOptions{
-		config: &native, resolve: resolve, wait: wait,
+	// The pinned core passes its native dispatcher to this hook before wiring
+	// DNS, observatories and proxy handlers. Fail closed with an unpatched core.
+	var installed atomic.Bool
+	ctx = context.WithValue(ctx, struct{ VanillaProxyHook string }{"dispatcher-wrapper.v1"}, func(_ context.Context, d routing.Dispatcher) (routing.Dispatcher, error) {
+		wrapped, err := xraybandwidth.Wrap(d, resolve, wait)
+		installed.Store(err == nil)
+		return wrapped, err
 	})
-	return core.NewWithContext(ctx, copy)
+	ctx = context.WithValue(ctx, struct{ VanillaProxyHook string }{"inbound-wrapper.v1"}, func(ctx context.Context, settings proto.Message, build func() (proxy.Inbound, error)) (proxy.Inbound, error) {
+		handler := inbound.FromContext(ctx)
+		if handler == nil {
+			return nil, errors.New("missing Xray inbound constructor state")
+		}
+		config, ok := managed[handler.Tag]
+		if !ok {
+			return build()
+		}
+		return newGuardedInbound(handler.Tag, config, settings, build, resolve)
+	})
+	instance, err := core.NewWithContext(ctx, copy)
+	if err != nil {
+		return nil, err
+	}
+	if !installed.Load() {
+		_ = instance.Close()
+		return nil, errors.New("Xray core did not install the bandwidth dispatcher")
+	}
+	for tag, config := range managed {
+		if !config.installed.Load() {
+			_ = instance.Close()
+			return nil, fmt.Errorf("Xray core did not guard managed inbound %q", tag)
+		}
+	}
+	return instance, nil
 }

@@ -187,6 +187,8 @@ func prepareBandwidthPeers(inst amneziawg.Instance, resolveAccount func(string) 
 func (m *Manager) ReconcileBandwidth(desired []Desired) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	if m.bandwidth == nil {
 		return errors.New("amneziawgkern: bandwidth policy is not installed")
 	}

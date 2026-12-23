@@ -1,7 +1,7 @@
 package xraybandwidthchild
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -12,7 +12,6 @@ import (
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf/serial"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/finalmask"
 	grpctransport "github.com/xtls/xray-core/transport/internet/grpc"
 )
 
@@ -96,9 +95,7 @@ func TestNativeGRPCUnix(t *testing.T) {
 
 	settings := &internet.MemoryStreamConfig{
 		ProtocolSettings: &grpctransport.Config{ServiceName: "test-service"},
-		FinalMask: finalmask.NewFinalMask(nil, nil, nil, func(ctx context.Context, addr xnet.Addr) (xnet.Listener, error) {
-			return internet.ListenSystem(ctx, addr, nil)
-		}, nil, nil),
+		FinalMask:        internet.NewFinalMask(nil, nil, nil),
 	}
 	listen := func() (internet.Listener, error) {
 		return grpctransport.Listen(t.Context(), xnet.DomainAddress(addr.Name), 0, settings, nil)
@@ -107,7 +104,8 @@ func TestNativeGRPCUnix(t *testing.T) {
 	if blocked != nil {
 		_ = blocked.Close()
 	}
-	if err == nil || !strings.Contains(err.Error(), "failed to listen on") {
+	var listenErr *net.OpError
+	if !errors.As(err, &listenErr) || listenErr.Op != "listen" || listenErr.Addr == nil || listenErr.Addr.String() != addr.Name {
 		t.Fatalf("gRPC listen on occupied Unix socket = %v", err)
 	}
 	if err := reserved.Close(); err != nil {

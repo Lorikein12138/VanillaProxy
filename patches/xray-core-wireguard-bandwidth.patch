@@ -1,6 +1,6 @@
-diff --git b/proxy/wireguard/packet_gate.go b/proxy/wireguard/packet_gate.go
+diff --git a/proxy/wireguard/packet_gate.go b/proxy/wireguard/packet_gate.go
 new file mode 100644
-index 0000000..55bee58
+index 0000000000000000000000000000000000000000..55bee58c155388d627540621322e49e945652268
 --- /dev/null
 +++ b/proxy/wireguard/packet_gate.go
 @@ -0,0 +1,301 @@
@@ -305,9 +305,9 @@ index 0000000..55bee58
 +	})
 +	return t.closeErr
 +}
-diff --git b/proxy/wireguard/packet_gate_test.go b/proxy/wireguard/packet_gate_test.go
+diff --git a/proxy/wireguard/packet_gate_test.go b/proxy/wireguard/packet_gate_test.go
 new file mode 100644
-index 0000000..7453267
+index 0000000000000000000000000000000000000000..745326715f19dfacb63121c3ed9f90333aa4fc92
 --- /dev/null
 +++ b/proxy/wireguard/packet_gate_test.go
 @@ -0,0 +1,215 @@
@@ -527,18 +527,18 @@ index 0000000..7453267
 +	require.Equal(t, aliceDownload, wireGuardGateReceive(t, ready))
 +}
 diff --git a/proxy/wireguard/server.go b/proxy/wireguard/server.go
-index 0e7ff86..e3dfba6 100644
+index c5fe29b2b1c0d7abbd5a06471e126094107892f0..8b50908d413fc4834b09ccbc257f704babd7842a 100644
 --- a/proxy/wireguard/server.go
 +++ b/proxy/wireguard/server.go
-@@ -9,7 +9,6 @@ import (
- 	"strings"
- 	"sync"
- 
+@@ -13,7 +13,6 @@ import (
+ 	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
+ 	"github.com/xtls/xray-core/app/routing"
+ 	"github.com/xtls/xray-core/app/stats"
 -	"github.com/xtls/xray-core/common"
  	"github.com/xtls/xray-core/common/buf"
  	c "github.com/xtls/xray-core/common/ctx"
  	"github.com/xtls/xray-core/common/errors"
-@@ -43,9 +42,10 @@ type Server struct {
+@@ -44,9 +43,10 @@ type Server struct {
  	uplinkCounter   stats.Counter
  	downlinkCounter stats.Counter
  
@@ -551,8 +551,8 @@ index 0e7ff86..e3dfba6 100644
 +	packetPolicy *packetGatePolicy
  
  	pub   [32]byte
- 	users *sync.Map
-@@ -94,17 +94,26 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
+ 	users *utils.TypedSyncMap[[32]byte, *protocol.MemoryUser]
+@@ -75,19 +75,27 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
  		return nil, err
  	}
  
@@ -564,29 +564,30 @@ index 0e7ff86..e3dfba6 100644
  	var pub [32]byte
  	curve25519.ScalarBaseMult(&pub, pri)
  
- 	users := &sync.Map{}
+ 	users := &utils.TypedSyncMap[[32]byte, *protocol.MemoryUser]{}
 +	peers := make([]*protocol.MemoryUser, 0, len(conf.Users))
  	for _, u := range conf.Users {
  		user, err := u.ToMemoryUser()
  		if err != nil {
  			return nil, err
  		}
--		users.Store(user.Account.(*MemoryAccount).Pub, user)
+-		peer := user.Account.(*MemoryAccount)
 +		peer, ok := user.Account.(*MemoryAccount)
 +		if !ok || peer == nil {
 +			return nil, errors.New("invalid WireGuard peer account")
 +		}
-+		users.Store(peer.Pub, user)
+ 		peer.Ctx, peer.Cancel = context.WithCancel(ctx)
+ 		users.Store(peer.Pub, user)
 +		peers = append(peers, user)
  	}
  
  	s := &Server{
-@@ -123,16 +132,40 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
+@@ -106,16 +114,40 @@ func NewServer(ctx context.Context, conf *DeviceConfig) (*Server, error) {
  		pub:   pub,
  		users: users,
  	}
-+	if gate, ok := d.(wireGuardPacketGate); ok {
-+		identity := *inbound
++	if gate, ok := s.dispatcher.(wireGuardPacketGate); ok {
++		identity := session.Inbound{Tag: tag, Source: parent.Source}
 +		identity.Name = "wireguard"
 +		identity.User = nil
 +		clientIDs, managed, err := gate.VanillaProxyWireGuardClients(session.ContextWithInbound(ctx, &identity), peers)
@@ -604,7 +605,7 @@ index 0e7ff86..e3dfba6 100644
 +		}
 +	}
  	// The stack hands its connections to s from the first packet on, which the device delivers after Start -> dev.Up.
- 	tun, _, err := CreateNetTUN(localAddresses, nil, int(conf.Mtu), s)
+ 	tun, _, err := CreateNetTUN(ctx, localAddresses, nil, int(conf.Mtu), s)
  	if err != nil {
  		return nil, err
  	}
@@ -622,7 +623,7 @@ index 0e7ff86..e3dfba6 100644
  	s.mu.Lock()
  	defer s.mu.Unlock()
  	if s.dev == nil {
-@@ -163,6 +196,9 @@ func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
+@@ -147,6 +179,9 @@ func (s *Server) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
  }
  
  func (s *Server) RemoveUser(ctx context.Context, email string) error {
@@ -632,7 +633,7 @@ index 0e7ff86..e3dfba6 100644
  	s.mu.Lock()
  	defer s.mu.Unlock()
  	if s.dev == nil {
-@@ -191,6 +227,12 @@ func (s *Server) GetUser(ctx context.Context, email string) (user *protocol.Memo
+@@ -176,6 +211,12 @@ func (s *Server) GetUser(ctx context.Context, email string) (user *protocol.Memo
  }
  
  func (s *Server) GetUserByAddr(ctx context.Context, addr netip.Addr) (user *protocol.MemoryUser) {
@@ -642,10 +643,10 @@ index 0e7ff86..e3dfba6 100644
 +		}
 +		return nil
 +	}
- 	s.users.Range(func(key, value any) bool {
- 		peer := value.(*protocol.MemoryUser).Account.(*MemoryAccount)
+ 	s.users.Range(func(key [32]byte, value *protocol.MemoryUser) bool {
+ 		peer := value.Account.(*MemoryAccount)
  		for i := range peer.AllowedIPs {
-@@ -252,6 +294,9 @@ func (s *Server) Start() error {
+@@ -237,6 +278,9 @@ func (s *Server) Start() error {
  	if s.dev != nil {
  		return nil
  	}
@@ -655,7 +656,7 @@ index 0e7ff86..e3dfba6 100644
  	if s.src.Address.Family().IsDomain() {
  		return errors.New("address is domain")
  	}
-@@ -311,10 +356,14 @@ func (s *Server) Start() error {
+@@ -291,10 +335,14 @@ func (s *Server) Start() error {
  	})
  	err := dev.IpcSet(cfg.String())
  	if err != nil {
@@ -670,7 +671,7 @@ index 0e7ff86..e3dfba6 100644
  		return err
  	}
  	s.dev = dev
-@@ -364,6 +413,14 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
+@@ -345,6 +393,14 @@ func (s *Server) HandleConnection(conn net.Conn, dest net.Destination) {
  		SniffingRequest: s.sniffingRequest,
  	})
  	ctx = session.SubContextFromMuxInbound(ctx)

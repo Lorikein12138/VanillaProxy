@@ -5,27 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/xtls/xray-core/app/proxyman"
-	"github.com/xtls/xray-core/common"
-	xcontext "github.com/xtls/xray-core/common/ctx"
-	xerrors "github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/policy"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/hysteria"
 	hyaccount "github.com/xtls/xray-core/proxy/hysteria/account"
 	"github.com/xtls/xray-core/transport/internet"
 	hytransport "github.com/xtls/xray-core/transport/internet/hysteria"
 	"github.com/xtls/xray-core/transport/internet/stat"
-	"github.com/xtls/xray-core/transport/internet/tls"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -106,81 +98,14 @@ func parseHysteriaReceiver(settings *serial.TypedMessage) (*hysteriaListenConfig
 	return &hysteriaListenConfig{address: address, port: net.Port(ports[0].GetFrom())}, nil
 }
 
-func newGuardedHysteria(ctx context.Context, config managedInbound) (*guardedHysteria, error) {
-	stream, ok := session.StreamSettingsFromContext(ctx).(*internet.MemoryStreamConfig)
-	if !ok || tls.ConfigFromStreamSettings(stream) == nil {
-		return nil, errors.New("managed Hysteria requires a TLS stream")
-	}
-	instance := core.MustFromContext(ctx)
-	dispatch, ok := instance.GetFeature(routing.DispatcherType()).(routing.Dispatcher)
-	if !ok {
-		return nil, errors.New("managed Hysteria requires an Xray dispatcher")
-	}
-	native, err := common.CreateObject(ctx, config.proxy)
-	if err != nil {
-		return nil, err
-	}
-	server, ok := native.(*hysteria.Server)
-	if !ok {
-		return nil, errors.New("Xray Hysteria factory returned an unexpected type")
-	}
-
-	tag := session.InboundFromContext(ctx).Tag
-	h := &guardedHysteria{
-		Server: server, ctx: ctx, tag: tag, stream: stream,
-		listen: *config.hysteria, dispatch: guardMuxDispatcher{Dispatcher: dispatch},
-		active: make(map[*activeHysteriaConn]struct{}),
-	}
-	if content := session.ContentFromContext(ctx); content != nil {
-		h.sniff = content.SniffingRequest
-	}
-	policies := instance.GetFeature(policy.ManagerType()).(policy.Manager)
-	counters := instance.GetFeature(stats.ManagerType()).(stats.Manager)
-	system := policies.ForSystem().Stats
-	if system.InboundUplink {
-		h.uplink, _ = counters.GetOrRegisterCounter("inbound>>>" + tag + ">>>traffic>>>uplink")
-	}
-	if system.InboundDownlink {
-		h.downlink, _ = counters.GetOrRegisterCounter("inbound>>>" + tag + ">>>traffic>>>downlink")
-	}
-	return h, nil
-}
-
-type guardedHysteria struct {
-	*hysteria.Server
-	ctx      context.Context
-	tag      string
-	stream   *internet.MemoryStreamConfig
-	listen   hysteriaListenConfig
-	dispatch routing.Dispatcher
-	sniff    session.SniffingRequest
-	uplink   stats.Counter
-	downlink stats.Counter
-
-	mu       sync.Mutex
-	listener internet.Listener
-	cancel   context.CancelFunc
-	active   map[*activeHysteriaConn]struct{}
-}
-
-type activeHysteriaConn struct {
-	conn stat.Connection
-	once sync.Once
-}
-
-func (c *activeHysteriaConn) close() {
-	c.once.Do(func() { _ = c.conn.Close() })
-}
+// Xray's native worker now obtains the validator through ListenerContext,
+// promoted from the embedded Server. Keep its listener lifecycle and counters.
+type guardedHysteria struct{ *hysteria.Server }
 
 var (
 	_ proxy.Inbound     = (*guardedHysteria)(nil)
 	_ proxy.UserManager = (*guardedHysteria)(nil)
-	_ common.Runnable   = (*guardedHysteria)(nil)
 )
-
-// The stock TCP worker requires an exact *hysteria.Server for auth and
-// otherwise injects a mux server. Use the native transport listener directly.
-func (h *guardedHysteria) Network() []net.Network { return nil }
 
 func (h *guardedHysteria) AddUser(ctx context.Context, user *protocol.MemoryUser) error {
 	if user == nil || user.Email == "" {
@@ -193,84 +118,6 @@ func (h *guardedHysteria) AddUser(ctx context.Context, user *protocol.MemoryUser
 	return h.Server.AddUser(ctx, user)
 }
 
-func (h *guardedHysteria) Start() error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.listener != nil {
-		return nil
-	}
-	if err := h.ctx.Err(); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithCancel(h.ctx)
-	listenerCtx := hytransport.ContextWithValidator(ctx, h.HysteriaInboundValidator())
-	listener, err := internet.ListenTCP(listenerCtx, h.listen.address, h.listen.port, h.stream, func(conn stat.Connection) {
-		// The native UDP transport invokes this callback under its association lock.
-		go h.serve(ctx, conn)
-	})
-	if err != nil {
-		cancel()
-		return err
-	}
-	h.listener, h.cancel = listener, cancel
-	return nil
-}
-
-func (h *guardedHysteria) Process(ctx context.Context, network net.Network, conn stat.Connection, _ routing.Dispatcher) error {
-	return h.Server.Process(ctx, network, conn, h.dispatch)
-}
-
-func (h *guardedHysteria) serve(ctx context.Context, conn stat.Connection) {
-	active := &activeHysteriaConn{conn: conn}
-	h.mu.Lock()
-	if ctx.Err() != nil {
-		h.mu.Unlock()
-		active.close()
-		return
-	}
-	h.active[active] = struct{}{}
-	h.mu.Unlock()
-	defer func() {
-		active.close()
-		h.mu.Lock()
-		delete(h.active, active)
-		h.mu.Unlock()
-	}()
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	ctx = xcontext.ContextWithID(ctx, session.NewID())
-	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{}})
-	if h.uplink != nil || h.downlink != nil {
-		conn = &stat.CounterConnection{Connection: conn, ReadCounter: h.uplink, WriteCounter: h.downlink}
-	}
-	ctx = session.ContextWithInbound(ctx, &session.Inbound{
-		Source: net.DestinationFromAddr(conn.RemoteAddr()), Local: net.DestinationFromAddr(conn.LocalAddr()),
-		Gateway: net.TCPDestination(h.listen.address, h.listen.port), Tag: h.tag, Conn: conn,
-	})
-	ctx = session.ContextWithContent(ctx, &session.Content{SniffingRequest: h.sniff})
-	if err := h.Process(ctx, net.Network_TCP, conn, nil); err != nil {
-		xerrors.LogInfoInner(ctx, err, "connection ends")
-	}
-}
-
-func (h *guardedHysteria) Close() error {
-	h.mu.Lock()
-	listener := h.listener
-	if listener == nil {
-		h.mu.Unlock()
-		return nil
-	}
-	h.cancel()
-	h.listener = nil
-	active := make([]*activeHysteriaConn, 0, len(h.active))
-	for conn := range h.active {
-		active = append(active, conn)
-	}
-	h.mu.Unlock()
-
-	for _, conn := range active {
-		conn.close()
-	}
-	return listener.Close()
+func (h *guardedHysteria) Process(ctx context.Context, network net.Network, conn stat.Connection, d routing.Dispatcher) error {
+	return h.Server.Process(ctx, network, conn, guardMuxDispatcher{Dispatcher: d})
 }

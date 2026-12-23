@@ -59,7 +59,7 @@ func Run(ctx context.Context, args []string, stdin io.ReadCloser) (err error) {
 		}
 	}()
 
-	config, err := loadConfig(args[0], handshake.ConfigSHA256)
+	config, err := loadConfig(args[0], handshake.ConfigSHA256, handshake.Private)
 	if err != nil {
 		return err
 	}
@@ -137,13 +137,13 @@ func readHandshake(stdin io.Reader) (Handshake, error) {
 	if handshake.Ready != nil && !handshake.Ready.Valid() {
 		return Handshake{}, errors.New("invalid metered Xray readiness destination")
 	}
-	if (handshake.Ready != nil || len(handshake.ConfigSHA256) != 0) && len(handshake.ConfigSHA256) != sha256.Size {
+	if (handshake.Ready != nil || handshake.Private != nil || len(handshake.ConfigSHA256) != 0) && len(handshake.ConfigSHA256) != sha256.Size {
 		return Handshake{}, errors.New("invalid metered Xray configuration fingerprint")
 	}
 	return handshake, nil
 }
 
-func loadConfig(path string, fingerprint []byte) (*core.Config, error) {
+func loadConfig(path string, fingerprint []byte, private *launch.PrivateConfig) (*core.Config, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open generated Xray configuration: %w", err)
@@ -175,8 +175,18 @@ func loadConfig(path string, fingerprint []byte) (*core.Config, error) {
 		}
 		reader = bytes.NewReader(data)
 	}
+	if private != nil {
+		digest := sha256.Sum256(private.Data)
+		if len(fingerprint) != sha256.Size || len(private.Data) == 0 || subtle.ConstantTimeCompare(digest[:], private.SHA256) != 1 {
+			return nil, errors.New("invalid private Xray configuration fingerprint")
+		}
+		reader = bytes.NewReader(private.Data)
+	}
 	config, err := serial.LoadJSONConfig(reader)
 	if err != nil {
+		if private != nil {
+			return nil, errors.New("load private Xray configuration failed")
+		}
 		return nil, fmt.Errorf("load generated Xray configuration: %w", err)
 	}
 	return config, nil

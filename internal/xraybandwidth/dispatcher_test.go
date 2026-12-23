@@ -9,27 +9,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 type testDispatcher struct {
 	routing.Dispatcher
-	dispatch     func(context.Context, net.Destination) (*transport.Link, error)
-	dispatchLink func(context.Context, net.Destination, *transport.Link) error
+	dispatch     func(context.Context, net.Destination) (*buf.Link, error)
+	dispatchLink func(context.Context, net.Destination, *buf.Link) error
 }
 
-func (d testDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+func (d testDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 	return d.dispatch(ctx, dest)
 }
 
-func (d testDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
+func (d testDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *buf.Link) error {
 	return d.dispatchLink(ctx, dest, link)
 }
 
@@ -62,7 +61,7 @@ func TestManagedDispatchUsesOneGateInBothDirections(t *testing.T) {
 	dest := net.TCPDestination(net.DomainAddress("example.test"), 443)
 	done := make(chan error, 1)
 	base := testDispatcher{
-		dispatchLink: func(ctx context.Context, dest net.Destination, link *transport.Link) error {
+		dispatchLink: func(ctx context.Context, dest net.Destination, link *buf.Link) error {
 			mb, err := link.Reader.ReadMultiBuffer()
 			if err == nil {
 				buf.ReleaseMulti(mb)
@@ -125,7 +124,7 @@ func TestManagedDispatchUsesOneGateInBothDirections(t *testing.T) {
 func TestManagedDispatchLinkPreservesDatagramsAndSharedAccount(t *testing.T) {
 	dest := net.UDPDestination(net.DomainAddress("example.test"), 443)
 	base := testDispatcher{
-		dispatchLink: func(ctx context.Context, dest net.Destination, link *transport.Link) error {
+		dispatchLink: func(ctx context.Context, dest net.Destination, link *buf.Link) error {
 			for i := 0; i < 2; i++ {
 				mb, err := link.Reader.ReadMultiBuffer()
 				if err != nil {
@@ -158,7 +157,7 @@ func TestManagedDispatchLinkPreservesDatagramsAndSharedAccount(t *testing.T) {
 		first, second := testBuffer(64*1024), testBuffer(11)
 		first.UDP, second.UDP = &dest, &dest
 		var index int
-		link := &transport.Link{
+		link := &buf.Link{
 			Reader: readerFunc(func() (buf.MultiBuffer, error) {
 				return buf.MultiBuffer{first, second}, nil
 			}),
@@ -191,10 +190,10 @@ func TestManagedDispatchLinkPreservesDatagramsAndSharedAccount(t *testing.T) {
 }
 
 func TestUnmanagedDispatchIsUnchanged(t *testing.T) {
-	baseLink := new(transport.Link)
+	baseLink := new(buf.Link)
 	called := false
 	base := testDispatcher{
-		dispatch: func(ctx context.Context, dest net.Destination) (*transport.Link, error) {
+		dispatch: func(ctx context.Context, dest net.Destination) (*buf.Link, error) {
 			called = true
 			return baseLink, nil
 		},

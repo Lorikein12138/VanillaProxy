@@ -1,0 +1,146 @@
+diff --git a/core/creators.go b/core/creators.go
+index 8f66fe957fe9b7c0947b22de8411e5ade7f7d4c7..e6d63270a2f0b22ec0274c4666511c80af8e88e8 100644
+--- a/core/creators.go
++++ b/core/creators.go
+@@ -157,6 +157,17 @@ func NewInboundProxy(ctx context.Context, message *serial.TypedMessage) (proxy.I
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
++	if value := ctx.Value(struct{ VanillaProxyHook string }{"inbound-wrapper.v1"}); value != nil {
++		wrap, ok := value.(func(context.Context, proto.Message, func() (proxy.Inbound, error)) (proxy.Inbound, error))
++		if !ok {
++			return nil, nil, errors.New("invalid VanillaProxy inbound wrapper")
++		}
++		p, err := wrap(ctx, config, func() (proxy.Inbound, error) { return build(ctx, config) })
++		if err == nil && p == nil {
++			return nil, nil, errors.New("VanillaProxy inbound wrapper returned nil")
++		}
++		return p, config, err
++	}
+ 	p, err := build(ctx, config)
+ 	return p, config, err
+ }
+diff --git a/core/xray.go b/core/xray.go
+index 76456457bf749ea17774704aae6a00711bcd4f67..3f9497fc5cf33a01cdd853fe59470514b6321690 100644
+--- a/core/xray.go
++++ b/core/xray.go
+@@ -18,6 +18,7 @@ import (
+ 	"github.com/xtls/xray-core/app/proxyman/inbound"
+ 	"github.com/xtls/xray-core/app/proxyman/outbound"
+ 	"github.com/xtls/xray-core/app/router"
++	"github.com/xtls/xray-core/app/routing"
+ 	"github.com/xtls/xray-core/app/stats"
+ 	"github.com/xtls/xray-core/app/version"
+ 	"github.com/xtls/xray-core/common"
+@@ -227,6 +228,19 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
+ 	if apps.dispatcher != nil {
+ 		dispatch = new(dispatcher.DefaultDispatcher)
+ 		s.Dispatcher = dispatch
++		if value := ctx.Value(struct{ VanillaProxyHook string }{"dispatcher-wrapper.v1"}); value != nil {
++			wrap, ok := value.(func(context.Context, routing.Dispatcher) (routing.Dispatcher, error))
++			if !ok {
++				return errors.New("invalid VanillaProxy dispatcher wrapper")
++			}
++			s.Dispatcher, err = wrap(ctx, dispatch)
++			if err != nil {
++				return err
++			}
++			if s.Dispatcher == nil {
++				return errors.New("VanillaProxy dispatcher wrapper returned nil")
++			}
++		}
+ 	}
+ 	if dispatch == nil && (apps.router != nil || apps.observer != nil || apps.burst != nil) {
+ 		return errors.New("routing and observatory configuration require a dispatcher")
+diff --git a/core/xray_test.go b/core/xray_test.go
+index 007734ff6fef85ed4e3512958d0f4d9beeed451b..0b57dbfb1dea34ace67180988764ff80576425f2 100644
+--- a/core/xray_test.go
++++ b/core/xray_test.go
+@@ -1,18 +1,22 @@
+ package core_test
+ 
+ import (
++	"context"
++	"errors"
+ 	"testing"
+ 
+ 	"github.com/xtls/xray-core/app/dispatcher"
+ 	appdns "github.com/xtls/xray-core/app/dns"
+ 	"github.com/xtls/xray-core/app/dns/localdns"
+ 	"github.com/xtls/xray-core/app/proxyman"
++	"github.com/xtls/xray-core/app/routing"
+ 	"github.com/xtls/xray-core/common"
+ 	"github.com/xtls/xray-core/common/net"
+ 	"github.com/xtls/xray-core/common/protocol"
+ 	"github.com/xtls/xray-core/common/serial"
+ 	"github.com/xtls/xray-core/common/uuid"
+ 	. "github.com/xtls/xray-core/core"
++	"github.com/xtls/xray-core/proxy"
+ 	"github.com/xtls/xray-core/proxy/dokodemo"
+ 	"github.com/xtls/xray-core/proxy/vmess"
+ 	"github.com/xtls/xray-core/proxy/vmess/outbound"
+@@ -95,3 +99,32 @@ func TestXrayClose(t *testing.T) {
+ 	common.Must(err)
+ 	server.Close()
+ }
++
++func TestVanillaProxyConstructorHooks(t *testing.T) {
++	wantErr := errors.New("hook rejected configuration")
++	ctx := context.WithValue(context.Background(), struct{ VanillaProxyHook string }{"dispatcher-wrapper.v1"},
++		func(_ context.Context, native routing.Dispatcher) (routing.Dispatcher, error) {
++			if native == nil {
++				t.Fatal("missing native dispatcher")
++			}
++			return nil, wantErr
++		})
++	instance, err := NewWithContext(ctx, &Config{App: []*serial.TypedMessage{
++		serial.ToTypedMessage(&dispatcher.Config{}),
++	}})
++	if instance != nil || !errors.Is(err, wantErr) {
++		t.Fatalf("dispatcher hook error: instance=%v err=%v", instance != nil, err)
++	}
++
++	ctx = context.WithValue(context.Background(), struct{ VanillaProxyHook string }{"inbound-wrapper.v1"},
++		func(_ context.Context, config proto.Message, build func() (proxy.Inbound, error)) (proxy.Inbound, error) {
++			if _, ok := config.(*dokodemo.Config); !ok || build == nil {
++				t.Fatalf("unexpected decoded inbound: %T", config)
++			}
++			return nil, wantErr
++		})
++	p, _, err := NewInboundProxy(ctx, serial.ToTypedMessage(&dokodemo.Config{}))
++	if p != nil || !errors.Is(err, wantErr) {
++		t.Fatalf("inbound hook error: proxy=%v err=%v", p != nil, err)
++	}
++}
+diff --git a/proxy/vless/inbound/inbound.go b/proxy/vless/inbound/inbound.go
+index fc5fede36afb42625e0c876704958dc535912887..f25fc753cdd74cc413a50a1d8edf5109e0ca87f4 100644
+--- a/proxy/vless/inbound/inbound.go
++++ b/proxy/vless/inbound/inbound.go
+@@ -662,6 +662,11 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
+ 	}
+ 
+ 	if request.Command == protocol.RequestCommandMux {
++		if gate, ok := dispatch.(interface{ VanillaProxyCheckMux(context.Context) error }); ok {
++			if err := gate.VanillaProxyCheckMux(ctx); err != nil {
++				return err
++			}
++		}
+ 		worker := multiplex.NewServerWorker(ctx, dispatch.DispatchLink, link)
+ 		<-worker.WaitClosed()
+ 		return nil
+diff --git a/proxy/vmess/inbound/inbound.go b/proxy/vmess/inbound/inbound.go
+index 9aeb0e0a6f52f9f2316de6f589dcf1ab6436d2a6..79a1b3a17654ebaf6480e3431b90415044bddb7c 100644
+--- a/proxy/vmess/inbound/inbound.go
++++ b/proxy/vmess/inbound/inbound.go
+@@ -253,6 +253,11 @@ func (h *Handler) Process(ctx context.Context, network net.Network, connection s
+ 	link := &buf.Link{Reader: bodyReader, Writer: bodyWriter}
+ 
+ 	if request.Command == protocol.RequestCommandMux {
++		if gate, ok := dispatcher.(interface{ VanillaProxyCheckMux(context.Context) error }); ok {
++			if err := gate.VanillaProxyCheckMux(ctx); err != nil {
++				return err
++			}
++		}
+ 		worker := multiplex.NewServerWorker(ctx, dispatcher.DispatchLink, link)
+ 		<-worker.WaitClosed()
+ 		return worker.Err()

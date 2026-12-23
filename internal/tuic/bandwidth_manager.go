@@ -120,6 +120,8 @@ func (m *Manager) automaticClients(desired BandwidthDesired) (bandwidthClients, 
 func (m *Manager) ReconcileBandwidth(desired []BandwidthDesired) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentialEpoch.Add(1)
+	defer m.credentialEpoch.Add(1)
 	if m.bandwidthWait == nil || m.resolveAccount != nil {
 		return errors.New("tuic: automatic bandwidth is not configured")
 	}

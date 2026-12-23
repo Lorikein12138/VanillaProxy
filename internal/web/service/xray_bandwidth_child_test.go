@@ -49,7 +49,7 @@ func TestGeneratedBandwidthConfigStartsPrivateChild(t *testing.T) {
 		{Tag: "mixed", Protocol: model.Mixed, Settings: `{"auth":"password","udp":true,"accounts":[{"user":"peer","pass":"secret","bandwidthClientId":1},{"user":"uncapped","pass":"secret","bandwidthClientId":2}]}`},
 		{Tag: "vision", Protocol: model.VLESS, Settings: `{"decryption":"none","clients":[{"id":"5ed47836-4826-4a65-998d-fe57bb6d539e","email":"peer","flow":"xtls-rprx-vision"}]}`, StreamSettings: tlsStream},
 	}
-	finishPorts, reserveTCP, reserveUDP := reserveBandwidthChildTestPorts(t)
+	releasePorts, reserveTCP, reserveUDP := reserveBandwidthChildTestPorts(t)
 	apiPort := reserveTCP()
 	config.InboundConfigs[0].Port = apiPort
 	for _, inbound := range models {
@@ -101,8 +101,7 @@ func TestGeneratedBandwidthConfigStartsPrivateChild(t *testing.T) {
 		}
 	}
 	var charged sync.Map
-	finishPorts()
-	runGeneratedBandwidthChild(t, prepared, bindings, "", func(_ context.Context, account string, size int) error {
+	runGeneratedBandwidthChild(t, prepared, bindings, releasePorts, "", func(_ context.Context, account string, size int) error {
 		if account != "proxy-account" {
 			return fmt.Errorf("unexpected account %q", account)
 		}
@@ -221,17 +220,16 @@ func TestGeneratedBandwidthPacketGates(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			releasePorts()
 			wantError := ""
 			if !spec.patched {
 				wantError = "requires the patched native " + spec.gate + " packet gate"
 			}
-			runGeneratedBandwidthChild(t, prepared, bindings, wantError, func(context.Context, string, int) error { return nil })
+			runGeneratedBandwidthChild(t, prepared, bindings, releasePorts, wantError, func(context.Context, string, int) error { return nil })
 		})
 	}
 }
 
-func runGeneratedBandwidthChild(t *testing.T, config *xray.Config, bindings map[string]map[string]string, wantError string, gate bandwidthipc.Gate) {
+func runGeneratedBandwidthChild(t *testing.T, config *xray.Config, bindings map[string]map[string]string, releasePorts func(), wantError string, gate bandwidthipc.Gate) {
 	t.Helper()
 	raw, err := json.Marshal(config)
 	if err != nil {
@@ -272,7 +270,16 @@ func runGeneratedBandwidthChild(t *testing.T, config *xray.Config, bindings map[
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	child := make(chan error, 1)
-	go func() { child <- xraybandwidthchild.Run(ctx, []string{path}, io.NopCloser(bytes.NewReader(handshake))) }()
+	go func() {
+		// Keep the inbound sockets reserved while the permit and readiness
+		// listeners pick their ephemeral ports. Missing packet gates reject
+		// the config before Start, so the same ports can stay reserved for
+		// the subsequent valid configuration.
+		if wantError == "" {
+			releasePorts()
+		}
+		child <- xraybandwidthchild.Run(ctx, []string{path}, io.NopCloser(bytes.NewReader(handshake)))
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {

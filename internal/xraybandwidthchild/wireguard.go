@@ -5,8 +5,6 @@ import (
 	"fmt"
 
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/wireguard"
 )
 
@@ -29,19 +27,15 @@ func (b bindings) verifyWireGuardPacketGates(ctx context.Context, instance *core
 		if bound.protocol != protocolWireGuard {
 			continue
 		}
-		manager, ok := instance.GetFeature(inbound.ManagerType()).(inbound.Manager)
-		if !ok {
+		manager := instance.Inbound
+		if manager == nil {
 			return fmt.Errorf("managed WireGuard inbound %q has no Xray inbound manager", tag)
 		}
 		handler, err := manager.GetHandler(ctx, tag)
 		if err != nil {
 			return fmt.Errorf("find managed WireGuard inbound %q: %w", tag, err)
 		}
-		native, ok := handler.(proxy.GetInbound)
-		if !ok {
-			return fmt.Errorf("managed WireGuard inbound %q has no native proxy", tag)
-		}
-		server, ok := native.GetInbound().(*wireguard.Server)
+		server, ok := handler.Proxy.(*wireguard.Server)
 		if !ok || server == nil {
 			return fmt.Errorf("managed WireGuard inbound %q did not construct a native WireGuard server", tag)
 		}

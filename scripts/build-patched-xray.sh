@@ -19,9 +19,11 @@ for arg do
 done
 
 module=github.com/xtls/xray-core
-version=v1.260327.1-0.20261109052709-676eaf66f8f0
+version=v1.260327.1-0.20261222153708-cb0b20ee851d
 project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
-[ -f "$project_dir/patches/xray-core-hysteria-udp.patch" ] || fail 'required Hysteria UDP patch is missing'
+for required_patch in constructor-hooks grpc-listen masque-bandwidth ss2022-bandwidth wireguard-bandwidth; do
+    [ -f "$project_dir/patches/xray-core-$required_patch.patch" ] || fail "required Xray patch $required_patch is missing"
+done
 temp_root=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
 work_dir=$(mktemp -d "$temp_root/vanillaproxy-xray.XXXXXXXXXX")
 

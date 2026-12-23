@@ -38,8 +38,16 @@ func (write bandwidthCapacityWrite) validate(tx *gorm.DB) error {
 	return after.ValidateTransition(write.before)
 }
 
+func bandwidthClientWriteRequired() bool {
+	return activeBandwidthNode.Load() != nil || clientBandwidthAuthority.Load().HasAutomaticBandwidthPolicy()
+}
+
 func runBandwidthCapacityTx(panel *bandwidthruntime.PanelRuntime, apply func(*gorm.DB) error) error {
-	return runSerializedTx(func(tx *gorm.DB) error {
+	return runSerializedTx(checkBandwidthCapacity(panel, apply))
+}
+
+func checkBandwidthCapacity(panel *bandwidthruntime.PanelRuntime, apply func(*gorm.DB) error) func(*gorm.DB) error {
+	return func(tx *gorm.DB) error {
 		guard, err := beginBandwidthCapacityWrite(tx, panel)
 		if err != nil {
 			return err
@@ -48,5 +56,5 @@ func runBandwidthCapacityTx(panel *bandwidthruntime.PanelRuntime, apply func(*go
 			return err
 		}
 		return guard.validate(tx)
-	})
+	}
 }
