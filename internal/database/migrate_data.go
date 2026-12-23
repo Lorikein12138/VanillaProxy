@@ -505,6 +505,24 @@ func resyncPostgresSequences(db *gorm.DB, models []any) error {
 		if t == "clients" {
 			// Serialize with normal client inserts while checking and advancing the sequence.
 			if err := db.Transaction(func(tx *gorm.DB) error {
+				// Startup repair is best effort. Skip before LOCK or sequence
+				// access if privileges are missing, since a permission error would
+				// abort the transaction. Never fall back to an unlocked setval.
+				var canRepair bool
+				if err := tx.Raw(`
+					SELECT NOT pg_catalog.pg_is_in_recovery()
+						AND pg_catalog.has_table_privilege('clients', 'SELECT')
+						AND pg_catalog.has_table_privilege('clients', 'UPDATE, DELETE, TRUNCATE')
+						AND seq IS NOT NULL
+						AND pg_catalog.has_sequence_privilege(seq, 'SELECT, USAGE')
+						AND pg_catalog.has_sequence_privilege(seq, 'UPDATE')
+					FROM (SELECT pg_catalog.pg_get_serial_sequence('clients', 'id')::regclass AS seq) AS owned`).
+					Row().Scan(&canRepair); err != nil {
+					return fmt.Errorf("check postgres client sequence privileges: %w", err)
+				}
+				if !canRepair {
+					return nil
+				}
 				if err := tx.Exec("LOCK TABLE clients IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
 					return err
 				}

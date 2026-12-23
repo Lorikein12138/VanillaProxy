@@ -754,12 +754,17 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 
 		grants := []struct {
 			name            string
+			tableGrants     string
 			seqGrants       string
 			wantAfterHigher int64
 		}{
-			{name: "update_only_no_select_or_usage", seqGrants: "UPDATE", wantAfterHigher: 21},
-			{name: "update_and_usage_no_select", seqGrants: "UPDATE, USAGE", wantAfterHigher: 35},
-			{name: "select_only_no_update", seqGrants: "SELECT", wantAfterHigher: 21},
+			// SHARE ROW EXCLUSIVE needs table UPDATE, DELETE or TRUNCATE. Vary the
+			// sequence grants independently, then check the table read-only case.
+			{name: "update_only_no_select_or_usage", tableGrants: "SELECT, UPDATE", seqGrants: "UPDATE", wantAfterHigher: 21},
+			{name: "update_and_usage_no_select", tableGrants: "SELECT, UPDATE", seqGrants: "UPDATE, USAGE", wantAfterHigher: 35},
+			{name: "select_only_no_update", tableGrants: "SELECT, UPDATE", seqGrants: "SELECT", wantAfterHigher: 21},
+			{name: "update_and_select_no_usage", tableGrants: "SELECT, DELETE", seqGrants: "UPDATE, SELECT", wantAfterHigher: 35},
+			{name: "read_only_table", tableGrants: "SELECT", seqGrants: "UPDATE, USAGE", wantAfterHigher: 21},
 		}
 		for i, tc := range grants {
 			t.Run(tc.name, func(t *testing.T) {
@@ -822,7 +827,7 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 				for _, stmt := range []string{
 					"CREATE ROLE " + role + " NOLOGIN",
 					"GRANT USAGE ON SCHEMA " + subSchema + " TO " + role,
-					"GRANT SELECT ON ALL TABLES IN SCHEMA " + subSchema + " TO " + role,
+					"GRANT " + tc.tableGrants + " ON TABLE " + subSchema + ".clients TO " + role,
 					"GRANT " + tc.seqGrants + " ON SEQUENCE " + subSchema + ".clients_id_seq TO " + role,
 					"SET LOCAL ROLE " + role,
 				} {
@@ -850,9 +855,8 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 					t.Fatalf("sequence last_val after %s resync = %d, want 21 (rewound!)", tc.name, lastVal)
 				}
 
-				// Insert an explicit higher ID (35 > 21): UPDATE+USAGE must advance to 35,
-				// while UPDATE-only (unreadable) and SELECT-only (no UPDATE) must leave
-				// last_val at 21 without logging permission errors.
+				// Repair explicit id=35 only if the role can lock clients and both
+				// read and update its sequence. Otherwise preserve last_val=21.
 				if err := tx.Create(&model.ClientRecord{Id: 35, Email: "seq-35@example.test"}).Error; err != nil {
 					t.Fatalf("insert explicit id=35: %v", err)
 				}
@@ -868,6 +872,22 @@ func TestResyncPostgresSequences_NeverRewindsAndPreservesEmptyStart(t *testing.T
 				}
 				if err := tx.Exec("RESET ROLE").Error; err != nil {
 					t.Fatalf("RESET ROLE: %v", err)
+				}
+				// A concurrent INSERT must not advance the sequence between the
+				// high-water read and setval. The nested transaction retains this
+				// lock until the outer transaction ends.
+				var locked bool
+				if err := tx.Raw(`
+					SELECT EXISTS (
+						SELECT 1 FROM pg_catalog.pg_locks
+						WHERE pid = pg_catalog.pg_backend_pid()
+						  AND relation = 'clients'::regclass
+						  AND mode = 'ShareRowExclusiveLock' AND granted
+					)`).Row().Scan(&locked); err != nil {
+					t.Fatalf("read client resync lock: %v", err)
+				}
+				if wantLock := tc.wantAfterHigher == 35; locked != wantLock {
+					t.Fatalf("client resync lock held = %v, want %v", locked, wantLock)
 				}
 				var afterHigher int64
 				if err := tx.Raw("SELECT pg_sequence_last_value(pg_get_serial_sequence('clients', 'id')::regclass)").Scan(&afterHigher).Error; err != nil {
