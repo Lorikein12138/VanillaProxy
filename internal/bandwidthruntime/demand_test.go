@@ -3,6 +3,7 @@ package bandwidthruntime
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -10,6 +11,36 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
 )
+
+func TestNodeOnlyColdGrantUsesLocalCapWithOtherActiveNodes(t *testing.T) {
+	const localCap = 100_000_000
+	const remoteCap = 30_000_000
+	poller := &Poller{
+		peers: map[string]*rootPeer{nodeB: {}},
+		limits: func(context.Context, string, string, string) (bandwidthlease.Limits, bool) {
+			return bandwidthlease.Limits{TotalBitsPerSecond: math.MaxInt64, NodeBitsPerSecond: remoteCap}, true
+		},
+	}
+	demand := bandwidthexchange.Demand{
+		Challenge:              bandwidthlease.Challenge{ClientID: sharedClient},
+		RequestedBitsPerSecond: 64_000,
+		ActiveCeiling:          localCap,
+	}
+	snapshots := map[string]demandSnapshot{nodeB: {rates: map[string]int64{sharedClient: 64_000}}}
+	limits := bandwidthlease.Limits{TotalBitsPerSecond: math.MaxInt64, NodeBitsPerSecond: localCap}
+	if got := poller.softShare(t.Context(), nodeA, demand, limits, snapshots); got != localCap {
+		t.Errorf("node-only cold grant = %d, want %d", got, localCap)
+	}
+	legacyDemand := demand
+	legacyDemand.ActiveCeiling = 0
+	if got := poller.softShare(t.Context(), nodeA, legacyDemand, limits, snapshots); got != demand.RequestedBitsPerSecond {
+		t.Errorf("legacy node-only grant = %d, want %d", got, demand.RequestedBitsPerSecond)
+	}
+	limits.TotalBitsPerSecond = localCap
+	if got := poller.softShare(t.Context(), nodeA, demand, limits, snapshots); got != 64_000 {
+		t.Errorf("shared-total grant = %d, want 64000", got)
+	}
+}
 
 func advanceDemandClock(node *Node, elapsed time.Duration) {
 	node.mu.Lock()

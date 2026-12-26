@@ -1346,3 +1346,14 @@ func TestBandwidthSettingsDistinguishProxyAndRegularNodeKeys(t *testing.T) {
 	}
 	check("[\"local\"]")
 }
+
+func TestBandwidthSettingsReportsCappedButInactiveNode(t *testing.T) {
+	account := bandwidthruntime.BandwidthAccount{
+		ID: 1, Email: "inactive@example.test",
+		Policy: bandwidthruntime.ClientBandwidthPolicy{NodeBitsPerSecond: map[string]int64{"node:7": 2_000_000, "node:9": 1_000_000}},
+	}
+	settings := clientBandwidthSettings(nil, account, map[string]struct{}{"node:7": {}}, nil)
+	if settings.Available || !slices.Equal(settings.UnavailableNodeKeys, []string{"node:7"}) {
+		t.Fatalf("expected only the associated inactive node: %+v", settings)
+	}
+}

@@ -13,6 +13,7 @@ const clientBandwidthSchema = clientBandwidthPolicySchema.extend({
   available: z.boolean(),
   accountNodeKeys: z.array(z.string()).optional(),
   proxyNodeKeys: z.array(z.string()).optional(),
+  unavailableNodeKeys: z.array(z.string()).optional(),
   pending: z.boolean().optional(),
 });
 
@@ -33,9 +34,12 @@ export async function fetchClientBandwidth(email: string, signal: AbortSignal) {
   return clientBandwidthSchema.parse(msg.obj);
 }
 
-export function saveClientBandwidth(email: string, policy: ClientBandwidthPolicy) {
-  return HttpUtil.post(bandwidthPath(email), policy, {
+export async function saveClientBandwidth(email: string, policy: ClientBandwidthPolicy) {
+  const msg = await HttpUtil.post(bandwidthPath(email), policy, {
     headers: { 'Content-Type': 'application/json' },
     silent: true,
   });
+  // Older panels may acknowledge a write without returning a policy.
+  const saved = msg.success ? clientBandwidthSchema.safeParse(msg.obj).data : undefined;
+  return { success: msg.success, msg: msg.msg, saved };
 }

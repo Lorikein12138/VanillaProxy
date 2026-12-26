@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
@@ -37,8 +38,19 @@ type RootTarget struct {
 type rootPeer struct {
 	config RootTarget
 
-	mu     sync.Mutex
-	grants []bandwidthlease.Grant
+	mu                sync.Mutex
+	grants            []bandwidthlease.Grant
+	lastLeaseExchange atomic.Pointer[time.Time]
+}
+
+func (p *Poller) leaseExchangeReady(nodeID string, now time.Time) bool {
+	if peer := p.peers[nodeID]; peer != nil {
+		if last := peer.lastLeaseExchange.Load(); last != nil {
+			deadline := last.Add(bandwidthlease.Lifetime)
+			return now.Before(deadline) && now.Round(0).Before(deadline.Round(0))
+		}
+	}
+	return false
 }
 
 type demandSnapshot struct {
@@ -156,6 +168,8 @@ func (p *Poller) exchange(ctx context.Context, nodeID string, peer *rootPeer, ta
 	if err != nil {
 		return err
 	}
+	now := time.Now()
+	peer.lastLeaseExchange.Store(&now)
 	for _, grant := range applied {
 		p.authority.ConfirmApplied(grant)
 		if bandwidthtrace.Selected(grant.Challenge.ClientID) && bandwidthtrace.Enabled() {
@@ -223,6 +237,9 @@ func (p *Poller) softShare(ctx context.Context, nodeID string, demand bandwidthe
 	requested := cappedDemand(demand.RequestedBitsPerSecond, limits)
 	if requested == 0 {
 		return 0
+	}
+	if limits.TotalBitsPerSecond == noSharedBandwidthCap {
+		return cappedDemand(max(requested, demand.ActiveCeiling), limits)
 	}
 	contenders := make([]nodeDemand, 0, len(snapshots))
 	contenders = append(contenders, nodeDemand{nodeID: nodeID, rate: requested})

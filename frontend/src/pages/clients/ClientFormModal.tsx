@@ -789,6 +789,18 @@ export default function ClientFormModal({
     if (!msg.success) {
       setActiveTab('bandwidth');
       messageApi.error(msg.msg || t('pages.clients.bandwidth.saveError'));
+    } else if (msg.saved) {
+      const uncovered = msg.saved.unavailableNodeKeys?.length;
+      const pending = msg.saved.pending && t('pages.clients.bandwidth.pending');
+      if (uncovered) {
+        messageApi.warning(
+          [t('pages.clients.bandwidth.savedIncomplete'), pending].filter(Boolean).join(' '),
+        );
+      } else if (pending) {
+        messageApi.info(pending);
+      } else if (!msg.saved.available) {
+        messageApi.warning(t('pages.clients.bandwidth.unavailable'));
+      }
     }
     return msg.success;
   }
@@ -1829,7 +1841,12 @@ export default function ClientFormModal({
                               checkingLinks ||
                               (bandwidth.isFetching && !bandwidthDraft)
                             }
-                            onRetry={() => void bandwidth.refetch()}
+                            onRetry={async () => {
+                              const result = await bandwidth.refetch();
+                              if (result.isRefetchError) {
+                                messageApi.error(t('pages.clients.bandwidth.loadError'));
+                              }
+                            }}
                             onChange={setBandwidthDraft}
                           />
                         ),

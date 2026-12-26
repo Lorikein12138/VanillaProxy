@@ -4,6 +4,70 @@
   margin-bottom: 0;
 }
 
+.bandwidth-total,
+.bandwidth-nodes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.bandwidth-total {
+  padding: 12px;
+  border-radius: var(--ant-border-radius-lg);
+  background: var(--ant-color-fill-quaternary);
+}
+
+.bandwidth-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.bandwidth-toolbar .ant-input-affix-wrapper {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+
+.bandwidth-toolbar .ant-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  row-gap: 4px;
+}
+
+.bandwidth-toolbar .ant-radio-wrapper {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.bandwidth-rate {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(168px, 36%);
+  align-items: center;
+  gap: 12px;
+  padding-block: 4px;
+  overflow-wrap: anywhere;
+}
+
+.bandwidth-rate + .bandwidth-rate {
+  border-top: 1px solid var(--ant-color-border-secondary);
+  padding-block-start: 10px;
+}
+
+.bandwidth-rate label {
+  display: block;
+  cursor: pointer;
+}
+
+@media (max-width: 480px) {
+  .bandwidth-rate {
+    grid-template-columns: minmax(0, 1fr) minmax(134px, 50%);
+    gap: 8px;
+  }
+}
+
 /* Four labelled buttons are wider than a phone and would widen the modal past the
    screen, so below the md breakpoint the two extra actions keep only their icon. */
 .client-form-footer {

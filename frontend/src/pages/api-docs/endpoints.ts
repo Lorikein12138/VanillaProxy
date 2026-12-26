@@ -88,12 +88,21 @@ const bandwidthPolicyResponseSchema = {
     ...bandwidthPolicyProperties,
     available: { type: 'boolean' },
     accountNodeKeys: { type: 'array', items: { type: 'string' } },
+    unavailableNodeKeys: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'Physical nodes where a saved cap has no active attachment, registered limiter peer, or complete protocol binding. Other nodes may still be pending.',
+    },
     proxyNodeKeys: {
       type: 'array',
       items: { type: 'string' },
       description: 'Nodes linked through an account proxy, independently of selected inbounds.',
     },
-    pending: { type: 'boolean', description: 'Automatic nodes still need to confirm the policy.' },
+    pending: {
+      type: 'boolean',
+      description: 'Node synchronization or lease activation is pending.',
+    },
   },
   required: ['totalBitsPerSecond', 'totalMode', 'nodeBitsPerSecond', 'available', 'proxyNodeKeys'],
 };

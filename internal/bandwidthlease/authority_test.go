@@ -35,6 +35,30 @@ func TestAuthorityStartupHoldoff(t *testing.T) {
 	assertAuthorityGrant(t, authority, request, 100, Limits{}, 100)
 }
 
+func TestAuthorityReportsPendingRateReductionUntilPriorGrantsAreReplaced(t *testing.T) {
+	authority, advance := authorityTestClock()
+	const client = "client"
+	perNode := map[string]int64{"a": 80, "b": 80}
+	if authority.WithinLimits(client, 100, perNode) {
+		t.Fatal("warm authority reported effective caps before older grants could expire")
+	}
+	advance(Retention)
+	limits := Limits{NodeBitsPerSecond: 80}
+	assertAuthorityGrant(t, authority, Challenge{client, "a", "instance", "first", 1}, 80, limits, 80)
+	assertAuthorityGrant(t, authority, Challenge{client, "b", "instance", "first", 1}, 80, limits, 80)
+	if authority.WithinLimits(client, 100, perNode) || authority.WithinLimits(client, 0, map[string]int64{"a": 50}) {
+		t.Fatal("reported a lowered cap while older higher grants were still reserved")
+	}
+	challenge := Challenge{client, "a", "instance", "second", 2}
+	grant, err := authority.Issue(challenge, 80, Limits{TotalBitsPerSecond: 100, NodeBitsPerSecond: 80})
+	if err != nil || grant.BitsPerSecond != 20 || authority.WithinLimits(client, 100, perNode) {
+		t.Fatalf("reduced grant must wait for its receipt: %+v, %v", grant, err)
+	}
+	if !authority.ConfirmApplied(grant) || !authority.WithinLimits(client, 100, perNode) {
+		t.Fatal("applied reduction should confirm the new caps without waiting for expiry")
+	}
+}
+
 func TestAuthorityConcurrentGrantsForOneIncarnationUseMaximum(t *testing.T) {
 	authority, advance := authorityTestClock()
 	advance(Retention)

@@ -249,6 +249,7 @@ type PanelRuntime struct {
 	allowUnmeteredXrayAccounts bool
 	node                       *Node
 	automaticPolicy            *automaticAuthority
+	poller                     *Poller
 	transport                  *http.Transport
 	cancel                     context.CancelFunc
 	done                       chan struct{}
@@ -290,6 +291,7 @@ func StartPanelRuntimeWithPolicy(cfg *PanelConfig, reader BandwidthInventoryRead
 		if err != nil {
 			return nil, errors.New("cannot configure bandwidth panel authority")
 		}
+		panel.poller = poller
 	}
 	if cfg.node != nil {
 		node, err := StartNode(*cfg.node)
