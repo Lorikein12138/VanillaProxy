@@ -1,5 +1,6 @@
-import { Alert, Button, Form, InputNumber, Radio, Space, Spin, Typography } from 'antd';
-import { useId } from 'react';
+import { SearchOutlined } from '@ant-design/icons';
+import { Alert, Button, Checkbox, Input, InputNumber, Radio, Space, Spin, Typography } from 'antd';
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import {
@@ -7,7 +8,7 @@ import {
   type ClientBandwidth,
   type ClientBandwidthPolicy,
 } from '@/api/queries/clientBandwidth';
-import { useNodesQuery } from '@/api/queries/useNodesQuery';
+import { useNodesQuery, type NodeRecord } from '@/api/queries/useNodesQuery';
 import type { InboundOption } from '@/schemas/client';
 
 function formatMbps(bitsPerSecond: number) {
@@ -68,29 +69,56 @@ export function retainedBandwidthNodeKeys(
   return policy?.proxyNodeKeys ?? policy?.accountNodeKeys;
 }
 
+// /nodes/list and /nodes/overview share the same tree. Match NodeList's
+// direct-parent grouping before selecting the nodes attached to this client.
+function indexBandwidthNodes(nodes: NodeRecord[]) {
+  const direct = new Map<string, number>();
+  nodes.forEach((node, index) => {
+    if (!node.transitive && node.guid && !direct.has(node.guid)) direct.set(node.guid, index);
+  });
+  const matched = new Map<string, { node: NodeRecord; rank: number; child: number }>();
+  nodes.forEach((node, index) => {
+    const rank = node.transitive ? (direct.get(node.parentGuid ?? '') ?? nodes.length) : index;
+    const entry = { node, rank, child: node.transitive ? index + 1 : 0 };
+    if (node.guid && !matched.has(`guid:${node.guid}`)) matched.set(`guid:${node.guid}`, entry);
+    if (!node.transitive) matched.set(`node:${node.id}`, entry);
+  });
+  return matched;
+}
+
 interface RateFieldProps {
   id: string;
   label: string;
   hint?: string;
-  placeholder?: string;
   value: number | undefined;
   disabled: boolean;
+  onEditing?: (active: boolean) => void;
   onChange: (value: number | undefined) => void;
 }
 
-function RateField({ id, label, hint, placeholder, value, disabled, onChange }: RateFieldProps) {
+function RateField({ id, label, hint, value, disabled, onEditing, onChange }: RateFieldProps) {
   return (
-    <Form.Item htmlFor={id} label={label} extra={hint}>
+    <div className="bandwidth-rate">
+      <div>
+        <label htmlFor={id}>{label}</label>
+        {hint && (
+          <Typography.Text id={`${id}-hint`} type="secondary">
+            {hint}
+          </Typography.Text>
+        )}
+      </div>
       <InputNumber<string>
         id={id}
+        aria-describedby={hint ? `${id}-hint` : undefined}
         stringMode
         min="0"
         max={formatMbps(Number.MAX_SAFE_INTEGER)}
         precision={6}
         value={value === undefined ? null : formatMbps(value)}
-        placeholder={placeholder}
         suffix="Mbps"
         disabled={disabled}
+        onFocus={() => onEditing?.(true)}
+        onBlur={() => onEditing?.(false)}
         style={{ width: '100%' }}
         onChange={(next) => {
           if (next === null) {
@@ -101,7 +129,7 @@ function RateField({ id, label, hint, placeholder, value, disabled, onChange }: 
           }
         }}
       />
-    </Form.Item>
+    </div>
   );
 }
 
@@ -128,7 +156,10 @@ export default function ClientBandwidthFields({
 }: Props) {
   const { t } = useTranslation();
   const id = useId();
-  const { nodes } = useNodesQuery();
+  const { nodes, loading: loadingNodes, fetched: fetchedNodes } = useNodesQuery();
+  const [search, setSearch] = useState('');
+  const [onlyCapped, setOnlyCapped] = useState(false);
+  const [editing, setEditing] = useState<string>();
   const nodeKeys = getBandwidthNodeKeys(
     inbounds,
     inboundIds,
@@ -148,92 +179,148 @@ export default function ClientBandwidthFields({
     );
   }
 
+  if (loadingNodes && !fetchedNodes && [...nodeKeys].some((key) => key !== 'local')) {
+    return <Spin />;
+  }
+  const index = indexBandwidthNodes(nodes);
   const nodeField = (key: string) => {
     const via = /^via:(\d+):(\d+)$/.exec(key);
-    const node = nodes.find((node) =>
-      via ? String(node.id) === via[1] : `guid:${node.guid}` === key || `node:${node.id}` === key,
-    );
+    const match = index.get(via ? `node:${via[1]}` : key);
+    const node = match?.node;
     const nodeLabel =
       key === 'local' ? t('pages.clients.bandwidth.local') : node?.name || node?.address;
     const label = via
       ? t('pages.clients.bandwidth.nodeVia', { id: via[2], name: nodeLabel || via[1] })
       : nodeLabel || key;
-    return { key, label, address: node?.address };
+    return {
+      key,
+      label,
+      address: node?.address,
+      rank: match?.rank ?? nodes.length + 1,
+      child: via && match ? nodes.length + 1 : (match?.child ?? 0),
+    };
   };
-  const nodeFields = [...nodeKeys].map(nodeField);
+  const orderedFields = (keys: string[]) =>
+    keys.map(nodeField).sort((a, b) => a.rank - b.rank || a.child - b.child);
+  const nodeFields = orderedFields([...nodeKeys]);
+  const labels = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { label } of nodeFields) {
+    if (labels.has(label)) duplicates.add(label);
+    labels.add(label);
+  }
+  const word = search.trim().toLocaleLowerCase();
+  const showFilters = nodeFields.length >= 5 || !!search || onlyCapped;
+  const visible = nodeFields.filter(
+    ({ key, label, address }) =>
+      (!onlyCapped || editing === key || policy.nodeBitsPerSecond[key] > 0) &&
+      (!word || [label, address].some((value) => value?.toLocaleLowerCase().includes(word))),
+  );
   const mode = bandwidthTotalMode(policy);
   const pending = policy.pending;
+  const uncovered = orderedFields(policy.unavailableNodeKeys ?? []).map(({ key, label, address }) =>
+    nodeFields.some((other) => other.key !== key && other.label === label)
+      ? `${label} (${address || key})`
+      : label,
+  );
+  const warning = uncovered?.length
+    ? t('pages.clients.bandwidth.unavailableNodes', { nodes: uncovered.join(', ') })
+    : !policy.available && !pending && t('pages.clients.bandwidth.unavailable');
+  const confirmation = pending && t('pages.clients.bandwidth.pending');
 
   return (
     <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
-      {!policy.available && !pending && (
-        <Alert showIcon type="warning" title={t('pages.clients.bandwidth.unavailable')} />
-      )}
-      {pending && (
+      {(warning || confirmation) && (
         <Alert
           showIcon
-          type="info"
-          title={t('pages.clients.bandwidth.pending')}
-          action={<Button onClick={onRetry}>{t('refresh')}</Button>}
-        />
-      )}
-      <Form.Item
-        label={t('pages.clients.bandwidth.totalMode')}
-        extra={t('pages.clients.bandwidth.totalHint')}
-      >
-        <Radio.Group
-          aria-label={t('pages.clients.bandwidth.totalMode')}
-          disabled={disabled}
-          value={mode}
-          options={[
-            { value: 'unlimited', label: t('pages.clients.bandwidth.unlimited') },
-            { value: 'limited', label: t('pages.clients.bandwidth.limited') },
-          ]}
-          onChange={({ target: { value } }) =>
-            onChange({
-              totalMode: value,
-              totalBitsPerSecond: value === 'limited' ? policy.totalBitsPerSecond : 0,
-              nodeBitsPerSecond: policy.nodeBitsPerSecond,
-            })
-          }
-        />
-      </Form.Item>
-      {mode === 'limited' && (
-        <RateField
-          id={`${id}-total`}
-          label={t('pages.clients.bandwidth.total')}
-          placeholder=""
-          value={policy.totalBitsPerSecond || undefined}
-          disabled={disabled}
-          onChange={(value) =>
-            onChange({
-              totalMode: 'limited',
-              totalBitsPerSecond: value ?? 0,
-              nodeBitsPerSecond: policy.nodeBitsPerSecond,
-            })
+          type={warning ? 'warning' : 'info'}
+          title={warning || confirmation}
+          description={warning && confirmation}
+          action={
+            <Button loading={loading} disabled={disabled} onClick={onRetry}>
+              {t('refresh')}
+            </Button>
           }
         />
       )}
-      <section>
-        <Typography.Title level={5}>{t('pages.clients.bandwidth.nodes')}</Typography.Title>
+      <section className="bandwidth-total">
+        <div className="bandwidth-toolbar">
+          <Typography.Text strong>{t('pages.clients.bandwidth.totalMode')}</Typography.Text>
+          <Radio.Group
+            aria-label={t('pages.clients.bandwidth.totalMode')}
+            disabled={disabled}
+            value={mode}
+            options={[
+              { value: 'unlimited', label: t('pages.clients.bandwidth.unlimited') },
+              { value: 'limited', label: t('pages.clients.bandwidth.limited') },
+            ]}
+            onChange={({ target: { value } }) =>
+              onChange({
+                totalMode: value,
+                totalBitsPerSecond: value === 'limited' ? policy.totalBitsPerSecond : 0,
+                nodeBitsPerSecond: policy.nodeBitsPerSecond,
+              })
+            }
+          />
+        </div>
+        {mode === 'limited' && (
+          <RateField
+            id={`${id}-total`}
+            label={t('pages.clients.bandwidth.total')}
+            value={policy.totalBitsPerSecond || undefined}
+            disabled={disabled}
+            onChange={(value) =>
+              onChange({
+                totalMode: 'limited',
+                totalBitsPerSecond: value ?? 0,
+                nodeBitsPerSecond: policy.nodeBitsPerSecond,
+              })
+            }
+          />
+        )}
+        <Typography.Text type="secondary">{t('pages.clients.bandwidth.totalHint')}</Typography.Text>
+      </section>
+      <section className="bandwidth-nodes">
+        <Typography.Text strong>{t('pages.clients.bandwidth.nodes')}</Typography.Text>
         {nodeKeys.size === 0 ? (
           <Typography.Text type="secondary">{t('pages.clients.bandwidth.noNodes')}</Typography.Text>
         ) : (
           <>
-            <Typography.Paragraph type="secondary">
+            <Typography.Text type="secondary">
               {t('pages.clients.bandwidth.nodeHint')}
-            </Typography.Paragraph>
-            {nodeFields.map(({ key, label, address }) => (
+            </Typography.Text>
+            {showFilters && (
+              <div className="bandwidth-toolbar">
+                <Input
+                  prefix={<SearchOutlined aria-hidden />}
+                  aria-label={t('pages.clients.bandwidth.search')}
+                  placeholder={t('pages.clients.bandwidth.search')}
+                  allowClear
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  onPressEnter={(event) => event.preventDefault()}
+                />
+                <Checkbox
+                  checked={onlyCapped}
+                  onChange={(event) => setOnlyCapped(event.target.checked)}
+                >
+                  {t('pages.clients.bandwidth.onlyCapped')}
+                </Checkbox>
+              </div>
+            )}
+            {visible.length === 0 && (
+              <Typography.Text type="secondary">
+                {t('pages.clients.bandwidth.noMatch')}
+              </Typography.Text>
+            )}
+            {visible.map(({ key, label, address }) => (
               <RateField
                 key={key}
                 id={`${id}-${key}`}
                 label={label}
-                hint={
-                  nodeFields.some((other) => other.key !== key && other.label === label)
-                    ? address || key
-                    : undefined
-                }
+                hint={duplicates.has(label) ? address || key : undefined}
                 value={policy.nodeBitsPerSecond[key]}
+                onEditing={(active) => setEditing(active ? key : undefined)}
                 disabled={disabled}
                 onChange={(value) => {
                   const nodeBitsPerSecond = { ...policy.nodeBitsPerSecond };

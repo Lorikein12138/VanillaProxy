@@ -56,6 +56,43 @@ func NewAuthority(now func() time.Time) *Authority {
 	}
 }
 
+// WithinLimits reports whether the authority has finished warming up and all
+// outstanding reservations fit the supplied limits. It does not release any
+// reservations or guarantee that a client currently has a lease.
+func (a *Authority) WithinLimits(clientID string, total int64, perNode map[string]int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	if now.Before(a.warmUntil) {
+		return false
+	}
+	instanceRates := make(map[leaseInstance]int64)
+	for challenge, record := range a.reservations[clientID] {
+		if now.Before(record.until) {
+			instance := leaseInstance{nodeID: challenge.NodeID, incarnationID: challenge.IncarnationID}
+			instanceRates[instance] = max(instanceRates[instance], record.grant.BitsPerSecond)
+		}
+	}
+	nodeRates := make(map[string]int64)
+	remaining := total
+	for instance, rate := range instanceRates {
+		if total > 0 {
+			if rate > remaining {
+				return false
+			}
+			remaining -= rate
+		}
+		if cap := perNode[instance.nodeID]; cap > 0 {
+			used := nodeRates[instance.nodeID]
+			if rate > cap-used {
+				return false
+			}
+			nodeRates[instance.nodeID] = used + rate
+		}
+	}
+	return true
+}
+
 // Issue grants up to the requested rate. The caller supplies current limits for
 // the authenticated client and node. A still-reserved challenge returns its
 // original result without extending the reservation, even when limits change.

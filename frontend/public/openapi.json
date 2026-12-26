@@ -13682,6 +13682,13 @@
                             "type": "string"
                           }
                         },
+                        "unavailableNodeKeys": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Physical nodes where a saved cap has no active attachment, registered limiter peer, or complete protocol binding. Other nodes may still be pending."
+                        },
                         "proxyNodeKeys": {
                           "type": "array",
                           "items": {
@@ -13691,7 +13698,7 @@
                         },
                         "pending": {
                           "type": "boolean",
-                          "description": "Automatic nodes still need to confirm the policy."
+                          "description": "Node synchronization or lease activation is pending."
                         }
                       },
                       "required": [
@@ -13832,6 +13839,13 @@
                             "type": "string"
                           }
                         },
+                        "unavailableNodeKeys": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Physical nodes where a saved cap has no active attachment, registered limiter peer, or complete protocol binding. Other nodes may still be pending."
+                        },
                         "proxyNodeKeys": {
                           "type": "array",
                           "items": {
@@ -13841,7 +13855,7 @@
                         },
                         "pending": {
                           "type": "boolean",
-                          "description": "Automatic nodes still need to confirm the policy."
+                          "description": "Node synchronization or lease activation is pending."
                         }
                       },
                       "required": [

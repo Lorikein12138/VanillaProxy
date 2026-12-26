@@ -2,8 +2,10 @@ package bandwidthruntime
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
@@ -115,5 +117,77 @@ func TestDetachedBandwidthAccountPendingUntilPeerConfirmsRemoval(t *testing.T) {
 				t.Fatalf("available=%t pending=%t, want false/%t", available, pending, test.pending)
 			}
 		})
+	}
+}
+
+func TestNodeOnlyBandwidthStatusIgnoresUncappedUnmanagedAttachment(t *testing.T) {
+	const id = 17
+	const email = "node-only@example.test"
+	const uncapped = "node:99"
+	attachment := testBandwidthAttachment("vless", bandwidthexchange.CredentialFingerprint("vless", "credential"))
+	auto := &automaticAuthority{
+		cfg:       &PanelConfig{panelPeers: map[string]string{firstBandwidthKey: nodeA}},
+		endpoints: map[string]string{nodeA: "unused"},
+	}
+	panel := &PanelRuntime{automaticPolicy: auto}
+	row := BandwidthAccount{
+		ID: id, Email: email,
+		Attachments: map[string]BandwidthAttachment{firstBandwidthKey: attachment, uncapped: attachment},
+		Policy:      ClientBandwidthPolicy{NodeBitsPerSecond: map[string]int64{firstBandwidthKey: 1500}},
+	}
+	plan, err := auto.enrollment(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wanted := plan.peers[nodeA]
+	if wanted.limits.NodeBitsPerSecond != 1500 {
+		t.Fatalf("configured peer did not receive the node cap: %+v", wanted.limits)
+	}
+	auto.desired = map[int]automaticEnrollment{id: plan}
+	auto.ack = map[string]acknowledgedBandwidthPolicy{nodeA: {
+		accounts:    map[int]enrolledAccount{id: wanted},
+		clientIDs:   map[string]struct{}{wanted.account.ClientID: {}},
+		readyEmails: map[string]struct{}{email: {}},
+		current:     true,
+	}}
+	if available, pending := panel.ClientBandwidthPolicyStatus(row); !available || pending {
+		t.Errorf("confirmed per-node cap: available=%t pending=%t, want true/false", available, pending)
+	}
+	peer := &rootPeer{}
+	authorityTime := time.Now()
+	panel.poller = &Poller{
+		authority: bandwidthlease.NewAuthority(func() time.Time { return authorityTime }),
+		peers:     map[string]*rootPeer{nodeA: peer},
+	}
+	fresh := time.Now()
+	peer.lastLeaseExchange.Store(&fresh)
+	if available, pending := panel.ClientBandwidthPolicyStatus(row); available || !pending {
+		t.Errorf("warming lease authority: available=%t pending=%t, want false/true", available, pending)
+	}
+	authorityTime = authorityTime.Add(bandwidthlease.Retention)
+	expired := time.Now().Add(-bandwidthlease.Lifetime)
+	peer.lastLeaseExchange.Store(&expired)
+	if available, pending := panel.ClientBandwidthPolicyStatus(row); available || !pending {
+		t.Errorf("expired lease exchange: available=%t pending=%t, want false/true", available, pending)
+	}
+	peer.lastLeaseExchange.Store(&fresh)
+	if available, pending := panel.ClientBandwidthPolicyStatus(row); !available || pending {
+		t.Errorf("recovered lease exchange: available=%t pending=%t, want true/false", available, pending)
+	}
+	row.Policy.NodeBitsPerSecond[uncapped] = 500
+	if available, pending, unavailable := panel.ClientBandwidthPolicyReadiness(row); available || pending || !slices.Equal(unavailable, []string{uncapped}) {
+		t.Errorf("unmanaged capped node: available=%t pending=%t unavailable=%v", available, pending, unavailable)
+	}
+	delete(row.Policy.NodeBitsPerSecond, uncapped)
+	row.Policy.TotalBitsPerSecond = 2000
+	if shared, err := auto.enrollment(row); err != nil || shared.available || len(shared.peers) != 0 {
+		t.Fatalf("positive total requires every active attachment: %+v, %v", shared, err)
+	}
+	if available, pending, unavailable := panel.ClientBandwidthPolicyReadiness(row); available || !pending || !slices.Equal(unavailable, []string{uncapped}) {
+		t.Errorf("previous node-only cap needs revocation: available=%t pending=%t unavailable=%v", available, pending, unavailable)
+	}
+	auto.ack[nodeA] = acknowledgedBandwidthPolicy{clientIDs: map[string]struct{}{}}
+	if available, pending, unavailable := panel.ClientBandwidthPolicyReadiness(row); available || pending || !slices.Equal(unavailable, []string{uncapped}) {
+		t.Errorf("after revocation: available=%t pending=%t unavailable=%v", available, pending, unavailable)
 	}
 }

@@ -10,15 +10,27 @@ import type { InboundOption } from '@/schemas/client';
 import { HttpUtil, Msg } from '@/utils';
 import { makeTestQueryClient, renderWithProviders } from './test-utils';
 
+const nodeState = vi.hoisted(() => ({ loading: false, failed: false }));
 vi.mock('@/api/queries/useNodesQuery', () => ({
   useNodesQuery: () => ({
-    nodes: [
-      { id: 10, guid: 'first', name: 'CN2GIA' },
-      { id: 11, guid: 'second', name: 'CN2GIA', transitive: true },
-      { id: 12, name: 'TRANSFER' },
-      { id: 20, name: 'Reattached node' },
-      { id: 21, name: 'CN2GIA-02' },
-    ],
+    loading: nodeState.loading,
+    fetched: !nodeState.loading,
+    nodes:
+      nodeState.loading || nodeState.failed
+        ? []
+        : [
+            { id: 10, guid: 'first', name: 'CN2GIA' },
+            { id: 0, guid: 'second', name: 'CN2GIA', transitive: true, parentGuid: 'first' },
+            { id: 12, name: 'TRANSFER' },
+            { id: 20, name: 'Reattached node' },
+            { id: 21, name: 'CN2GIA-02' },
+            { id: 31, name: 'TRI-01', address: 'first.example.com' },
+            { id: 32, name: 'TRI-02' },
+            { id: 33, name: 'CN2GIA-01' },
+            { id: 34, name: 'CN2GIA-02' },
+            { id: 35, name: 'GLOBAL-01' },
+            { id: 36, name: 'GLOBAL-02' },
+          ],
   }),
 }));
 
@@ -116,25 +128,49 @@ describe('client bandwidth policy', () => {
     await act(async () => cleanup());
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    nodeState.loading = false;
+    nodeState.failed = false;
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('waits for the initial node order and keeps fallback keys if the node list fails', () => {
+    const fields = () => (
+      <ClientBandwidthFields
+        policy={policy}
+        inbounds={[
+          { id: 1, bandwidthNodeKey: 'node:36' },
+          { id: 2, bandwidthNodeKey: 'node:31' },
+        ]}
+        inboundIds={[1, 2]}
+        loading={false}
+        disabled={false}
+        onRetry={vi.fn()}
+        onChange={vi.fn()}
+      />
+    );
+    nodeState.loading = true;
+    const { unmount } = renderWithProviders(fields());
+    expect(screen.queryAllByRole('spinbutton')).toHaveLength(0);
+    unmount();
+    nodeState.loading = false;
+    nodeState.failed = true;
+    renderWithProviders(fields());
+    expect(screen.getByRole('spinbutton', { name: 'node:31' })).toBeTruthy();
+    expect(screen.getByRole('spinbutton', { name: 'node:36' })).toBeTruthy();
   });
 
   it.each([
     ['create', undefined],
-    ['edit', ['node:21', 'node:20', 'local', 'node:12', 'node:10']],
-  ] as const)('shows physical nodes in subscription order during %s', (_mode, accountNodeKeys) => {
+    ['edit', ['node:36', 'local', 'guid:second', 'via:12:21', 'node:12', 'node:10', 'node:99']],
+  ] as const)('follows the Nodes page order during %s', (_mode, accountNodeKeys) => {
     renderWithProviders(
       <ClientBandwidthFields
         policy={{ ...policy, accountNodeKeys: accountNodeKeys && [...accountNodeKeys] }}
-        inbounds={[
-          { id: 11, bandwidthNodeKey: 'node:21' },
-          { id: 9, bandwidthNodeKey: 'node:10' },
-          { id: 8, bandwidthNodeKey: 'node:10' },
-          { id: 7, bandwidthNodeKey: 'node:12' },
-          { id: 3, bandwidthNodeKey: 'node:21' },
-          { id: 1, bandwidthNodeKey: 'node:20' },
-        ]}
-        inboundIds={[3, 9, 8, 1]}
+        inbounds={[36, 33, 31, 35, 32, 34, 31].map((node, id) => ({
+          id,
+          bandwidthNodeKey: `node:${node}`,
+        }))}
+        inboundIds={[0, 1, 2, 3, 4, 5, 6]}
         loading={false}
         disabled={false}
         onRetry={vi.fn()}
@@ -142,12 +178,59 @@ describe('client bandwidth policy', () => {
       />,
     );
     expect(screen.getAllByRole('spinbutton').map((field) => field.id.split('-').at(-1))).toEqual([
-      'node:10',
-      ...(accountNodeKeys ? ['node:12'] : []),
-      'node:21',
-      'node:20',
-      ...(accountNodeKeys ? ['local'] : []),
+      ...(accountNodeKeys ? ['node:10', 'guid:second', 'node:12', 'via:12:21'] : []),
+      'node:31',
+      'node:32',
+      'node:33',
+      'node:34',
+      'node:35',
+      'node:36',
+      ...(accountNodeKeys ? ['local', 'node:99'] : []),
     ]);
+  });
+
+  it('filters by address, name and positive cap without dropping hidden edits on save', async () => {
+    const saved = { ...policy, nodeBitsPerSecond: { 'node:32': 0, 'node:36': 1_500_000 } };
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
+      path === bandwidthPath(client.email) ? new Msg(true, '', saved) : new Msg(false),
+    );
+    const ids = [36, 33, 31, 35, 32, 34];
+    const post = mockClientPosts();
+    const { close } = renderEdit(
+      ids,
+      ids.map((id) => ({ id, bandwidthNodeKey: `node:${id}` })),
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    const search = await screen.findByLabelText('Search by node name or address');
+    const filter = (value: string) => fireEvent.change(search, { target: { value } });
+    const visible = () =>
+      screen.getAllByRole('spinbutton').map((field) => field.id.split('-').at(-1));
+    filter(' FIRST.example ');
+    expect(visible()).toEqual(['node:31']);
+    editRate(screen.getByRole('spinbutton', { name: 'TRI-01' }), '4');
+    filter('global');
+    expect(visible()).toEqual(['node:35', 'node:36']);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Only capped nodes' }));
+    expect(visible()).toEqual(['node:36']);
+    const rate = screen.getByRole('spinbutton', { name: 'GLOBAL-02' });
+    fireEvent.focus(rate);
+    fireEvent.change(rate, { target: { value: '' } });
+    expect(screen.getByRole('spinbutton', { name: 'GLOBAL-02' })).toBe(rate);
+    editRate(rate, '0.5');
+    filter('missing');
+    expect(screen.getByText('No nodes match these filters.')).toBeTruthy();
+    filter('');
+    expect(visible()).toEqual(['node:31', 'node:36']);
+    filter('GLOBAL');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(post).toHaveBeenCalledWith(
+      bandwidthPath(client.email),
+      expect.objectContaining({
+        nodeBitsPerSecond: { 'node:31': 4_000_000, 'node:32': 0, 'node:36': 500_000 },
+      }),
+      expect.anything(),
+    );
   });
 
   it('sends the new client and its bandwidth policy in a single save', async () => {
@@ -238,7 +321,9 @@ describe('client bandwidth policy', () => {
     const post = mockClientPosts();
     const { close } = renderEdit();
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    await screen.findByText('Saved policy is waiting for automatic nodes to confirm it.');
+    await screen.findByText(
+      'Policy saved. Waiting for node synchronization or leases to take effect.',
+    );
     const unlimited = screen.getByRole<HTMLInputElement>('radio', { name: 'No total cap' });
     expect(unlimited.checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -250,10 +335,66 @@ describe('client bandwidth policy', () => {
     );
   });
 
+  it('refreshes saved coverage and confirmation without replacing the bandwidth draft', async () => {
+    const saved = {
+      ...policy,
+      pending: true,
+      unavailableNodeKeys: ['local', 'node:12', 'via:12:21', 'guid:unknown'],
+    };
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
+      path === bandwidthPath(client.email) ? new Msg(true, '', saved) : new Msg(false),
+    );
+    const post = mockClientPosts();
+    const { close } = renderEdit();
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    editRate(await customTotal(), '9');
+    const pending = 'Policy saved. Waiting for node synchronization or leases to take effect.';
+    expect(screen.getByText(pending)).toBeTruthy();
+    expect(
+      screen.getByText(/TRANSFER, Node 21 via TRANSFER, Local panel, guid:unknown/),
+    ).toBeTruthy();
+    saved.pending = false;
+    saved.unavailableNodeKeys = ['node:12'];
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByText(pending)).toBeNull());
+    expect(screen.getByText(/Saved policy does not cover these nodes: TRANSFER/)).toBeTruthy();
+    const draft = () =>
+      screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Total bandwidth cap' });
+    expect(Number(draft().value)).toBe(9);
+    saved.unavailableNodeKeys = [];
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(screen.queryByText(/Saved policy does not cover/)).toBeNull());
+    expect(Number(draft().value)).toBe(9);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(post).toHaveBeenCalledWith(
+      bandwidthPath(client.email),
+      expect.objectContaining({ totalBitsPerSecond: 9_000_000 }),
+      expect.anything(),
+    );
+  });
+
+  it('reports incomplete coverage and confirmation after a successful edit', async () => {
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
+      path === bandwidthPath(client.email) ? new Msg(true, '', policy) : new Msg(false),
+    );
+    mockClientPosts(
+      new Msg(true, '', { ...policy, pending: true, unavailableNodeKeys: ['local'] }),
+    );
+    const { close } = renderEdit();
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    editRate(await customTotal(), '9');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    await screen.findByText(/Saved bandwidth policy does not cover all nodes/);
+    expect(screen.getByText(/Waiting for node synchronization/)).toBeTruthy();
+  });
+
   it('saves the local cap for a client linked only through a proxy account', async () => {
     const mapped = { ...policy, accountNodeKeys: ['local'], nodeBitsPerSecond: {} };
     vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) => {
-      if (path === bandwidthPath(client.email)) return new Msg(true, '', mapped);
+      if (path === bandwidthPath(client.email))
+        return new Msg(true, '', { ...mapped, available: true });
       return new Msg(false);
     });
     const post = mockClientPosts(new Msg(true, '', mapped));
@@ -264,6 +405,7 @@ describe('client bandwidth policy', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    await screen.findByText(/outside the running bandwidth limiter/);
     expect(post).toHaveBeenCalledWith(
       bandwidthPath(client.email),
       { totalMode: 'unlimited', totalBitsPerSecond: 0, nodeBitsPerSecond: { local: 2_000_000 } },
@@ -285,6 +427,9 @@ describe('client bandwidth policy', () => {
 
     const total = await customTotal();
     const [first, second] = screen.getAllByRole('spinbutton', { name: 'CN2GIA' });
+    expect(document.getElementById(first.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
+      'node:10',
+    );
     expect(screen.getAllByRole('spinbutton', { name: 'CN2GIA' })).toHaveLength(2);
     expect(screen.getByRole('spinbutton', { name: 'TRANSFER' })).toBeTruthy();
     expect(screen.getByRole('spinbutton', { name: 'Local panel' })).toBeTruthy();

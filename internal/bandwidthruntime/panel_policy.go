@@ -2,8 +2,10 @@ package bandwidthruntime
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 )
@@ -104,22 +106,71 @@ func (panel *PanelRuntime) ClientBandwidthPolicyAvailable(row BandwidthAccount) 
 // ClientBandwidthPolicyStatus reports readiness and whether automatic peers
 // still need to confirm the saved policy.
 func (panel *PanelRuntime) ClientBandwidthPolicyStatus(row BandwidthAccount) (available, pending bool) {
+	available, pending, _ = panel.ClientBandwidthPolicyReadiness(row)
+	return available, pending
+}
+
+// ClientBandwidthPolicyReadiness reports the saved policy's status and the
+// physical targets that cannot enforce it with the current configuration.
+func (panel *PanelRuntime) ClientBandwidthPolicyReadiness(row BandwidthAccount) (available, pending bool, unavailableNodeKeys []string) {
 	if panel == nil || panel.automaticPolicy == nil {
-		return false, false
+		return false, false, nil
 	}
 	automatic := panel.automaticPolicy
 	plan, err := automatic.enrollment(row)
 	if err != nil {
-		return false, false
+		return false, false, nil
 	}
+	shared := row.Policy.TotalBitsPerSecond > 0
+	var cappedPeers []string
+	for key, attach := range row.Attachments {
+		if !shared && row.Policy.NodeBitsPerSecond[key] == 0 {
+			continue
+		}
+		peerID := automatic.cfg.panelPeers[key]
+		if !automatic.manages(peerID) || len(attach.Bindings) == 0 || attach.Unsupported {
+			unavailableNodeKeys = append(unavailableNodeKeys, key)
+		} else {
+			cappedPeers = append(cappedPeers, peerID)
+		}
+	}
+	slices.Sort(unavailableNodeKeys)
+	nodeOnly := !shared && len(cappedPeers)+len(unavailableNodeKeys) > 0
 	automatic.mu.RLock()
 	defer automatic.mu.RUnlock()
-	ready := automatic.desired != nil && automatic.confirmed(row.ID, plan, true)
+	ready := automatic.desired != nil && automatic.confirmed(row.ID, plan, !nodeOnly)
 	if ready {
-		return plan.available, false
+		if shared && len(unavailableNodeKeys) > 0 {
+			return false, false, unavailableNodeKeys
+		}
+		// Uncapped peers still confirm membership and revocations above. Only
+		// the capped peers need live bindings and a working lease exchange.
+		now := time.Now()
+		for _, peerID := range cappedPeers {
+			ack := automatic.ack[peerID]
+			if _, live := ack.readyEmails[row.Email]; !ack.current || !live ||
+				(panel.poller != nil && !panel.poller.leaseExchangeReady(peerID, now)) {
+				return false, true, unavailableNodeKeys
+			}
+		}
+		if len(cappedPeers) > 0 && panel.poller != nil {
+			perNode := make(map[string]int64, len(cappedPeers))
+			for _, peerID := range cappedPeers {
+				if rate := plan.peers[peerID].limits.NodeBitsPerSecond; rate > 0 {
+					perNode[peerID] = rate
+				}
+			}
+			if !panel.poller.authority.WithinLimits(automatic.canonicalID(row.ID), row.Policy.TotalBitsPerSecond, perNode) {
+				return false, true, unavailableNodeKeys
+			}
+		}
+		if nodeOnly {
+			return len(unavailableNodeKeys) == 0, false, unavailableNodeKeys
+		}
+		return plan.available, false, unavailableNodeKeys
 	}
 	if len(plan.peers) != 0 {
-		return false, true
+		return false, true, unavailableNodeKeys
 	}
 	// The final attachment can be removed before its old node receives the
 	// revocation. Show pending while there is evidence of an outstanding policy.
@@ -129,8 +180,8 @@ func (panel *PanelRuntime) ClientBandwidthPolicyStatus(row BandwidthAccount) (av
 		_, uncertain := ack.uncertain[row.ID]
 		_, emailUncertain := ack.uncertainEmails[row.Email]
 		if applied || emailApplied || uncertain || emailUncertain {
-			return false, true
+			return false, true, unavailableNodeKeys
 		}
 	}
-	return false, false
+	return false, false, unavailableNodeKeys
 }

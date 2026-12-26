@@ -70,10 +70,11 @@ func (node bandwidthInboundNode) bandwidthNodeKey() string {
 type ClientBandwidthService struct{}
 
 type ClientBandwidthSettings struct {
-	Available       bool     `json:"available"`
-	AccountNodeKeys []string `json:"accountNodeKeys,omitempty"`
-	ProxyNodeKeys   []string `json:"proxyNodeKeys"`
-	Pending         bool     `json:"pending,omitempty"`
+	Available           bool     `json:"available"`
+	AccountNodeKeys     []string `json:"accountNodeKeys,omitempty"`
+	ProxyNodeKeys       []string `json:"proxyNodeKeys"`
+	Pending             bool     `json:"pending,omitempty"`
+	UnavailableNodeKeys []string `json:"unavailableNodeKeys,omitempty"`
 	bandwidthruntime.ClientBandwidthPolicy
 }
 
@@ -449,7 +450,14 @@ func (ClientBandwidthService) Get(ctx context.Context, panel *bandwidthruntime.P
 func clientBandwidthSettings(panel *bandwidthruntime.PanelRuntime, account bandwidthruntime.BandwidthAccount, associated, linkedProxy map[string]struct{}) ClientBandwidthSettings {
 	proxyKeys := slices.AppendSeq([]string{}, maps.Keys(linkedProxy))
 	slices.Sort(proxyKeys)
-	available, pending := panel.ClientBandwidthPolicyStatus(account)
+	available, pending, unavailableNodeKeys := panel.ClientBandwidthPolicyReadiness(account)
+	for key := range associated {
+		if _, active := account.Attachments[key]; !active && account.Policy.NodeBitsPerSecond[key] > 0 {
+			available = false
+			unavailableNodeKeys = append(unavailableNodeKeys, key)
+		}
+	}
+	slices.Sort(unavailableNodeKeys)
 	account.Policy.TotalMode = account.Policy.Mode()
 	return ClientBandwidthSettings{
 		Available:             available,
@@ -457,6 +465,7 @@ func clientBandwidthSettings(panel *bandwidthruntime.PanelRuntime, account bandw
 		AccountNodeKeys:       slices.Sorted(maps.Keys(associated)),
 		ProxyNodeKeys:         proxyKeys,
 		Pending:               pending,
+		UnavailableNodeKeys:   unavailableNodeKeys,
 	}
 }
 

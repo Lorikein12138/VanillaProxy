@@ -170,6 +170,10 @@ func (a *automaticAuthority) manages(nodeID string) bool {
 
 const bandwidthDatabaseIDPrefix = "panel-db:"
 
+// Independent node caps share an account ID for safe lease transitions but
+// have no finite shared ceiling.
+const noSharedBandwidthCap = math.MaxInt64
+
 func bandwidthDatabaseID(id int) string {
 	return bandwidthDatabaseIDPrefix + strconv.Itoa(id)
 }
@@ -212,7 +216,7 @@ func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollme
 			if grantTotal == 0 {
 				// Only the per-node limit should bind; the allocator still needs
 				// a positive total and must account for retained reservations.
-				grantTotal = math.MaxInt64
+				grantTotal = noSharedBandwidthCap
 			}
 			rate = min(rate, grantTotal)
 			account.limits = bandwidthlease.Limits{TotalBitsPerSecond: grantTotal, NodeBitsPerSecond: rate}
