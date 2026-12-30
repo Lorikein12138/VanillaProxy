@@ -62,10 +62,24 @@ var fixturePortOffset atomic.Uint32
 
 func freePort(t *testing.T) int {
 	t.Helper()
+	const firstPort = 20000
+	const portCount = 10000
+	const shardSize = 1000
+	first, count := firstPort, portCount
+	if value := os.Getenv("XUI_NODE_E2E_PORT_SHARD"); value != "" {
+		// Separate CI test processes need disjoint ranges even while a fixture
+		// is preparing its databases or briefly releases a port for restart.
+		shard, err := strconv.Atoi(value)
+		if err != nil || shard < 0 || shard >= portCount/shardSize {
+			t.Fatalf("invalid XUI_NODE_E2E_PORT_SHARD: %q", value)
+		}
+		first += shard * shardSize
+		count = shardSize
+	}
 	var lastErr error
 	for range 64 {
-		port := 19999 + int(fixturePortOffset.Add(1))
-		if port > 29999 {
+		port := first + int(fixturePortOffset.Add(1)) - 1
+		if port >= first+count {
 			t.Fatal("exhausted node fixture ports")
 		}
 		listener, err := net.Listen("tcp", ":"+strconv.Itoa(port))

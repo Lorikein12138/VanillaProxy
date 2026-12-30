@@ -809,13 +809,10 @@ jobs:
         run: govulncheck ./...
 
   # Race + shuffle hygiene gate: data races and order-dependent tests fail the build.
-  race-shards:
-    name: Race Tests (${{ matrix.shard }})
+  race:
+    name: Backend Race Tests
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [service, controller, subscription, remaining]
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -826,47 +823,10 @@ jobs:
           cache-dependency-path: go.sum
       - name: Prepare embedded asset directory
         run: make dist-stub
-      - name: Discover and validate race package assignments
-        shell: bash
-        env:
-          RACE_SHARD: ${{ matrix.shard }}
-          SHARD_COUNT: ${{ strategy.job-total }}
-        run: |
-          go list ./... | grep -v '/frontend/node_modules/' > "$RUNNER_TEMP/race-discovered.txt"
-          python3 - "$(go list -m)" <<'PY'
-          import os
-          from collections import Counter
-          from pathlib import Path
-          import sys
-
-          root = Path(os.environ["RUNNER_TEMP"])
-          discovered = (root / "race-discovered.txt").read_text().splitlines()
-          module = sys.argv[1]
-          dedicated = {
-              "service": module + "/internal/web/service",
-              "controller": module + "/internal/web/controller",
-              "subscription": module + "/internal/sub",
-          }
-          shards = {name: [pkg] for name, pkg in dedicated.items()}
-          shards["remaining"] = [pkg for pkg in discovered if pkg not in dedicated.values()]
-          assigned = Counter(pkg for packages in shards.values() for pkg in packages)
-          expected = Counter(set(discovered))
-          if len(discovered) != len(expected) or assigned != expected:
-              raise SystemExit(
-                  "Race package coverage mismatch: "
-                  f"missing {list((expected - assigned).elements())}, "
-                  f"unexpected or duplicated {list((assigned - expected).elements())}"
-              )
-          if len(shards) != int(os.environ["SHARD_COUNT"]) or not all(shards.values()):
-              raise SystemExit("Race matrix and nonempty package assignments must match")
-          packages = shards[os.environ["RACE_SHARD"]]
-          (root / "race-packages.txt").write_text("\n".join(packages) + "\n")
-          print(f"Validated {len(discovered)} packages across {len(shards)} shards; running {len(packages)}")
-          PY
-
       - name: Race + shuffle
         shell: bash
         run: |
+          go list ./... | grep -v '/frontend/node_modules/' > "$RUNNER_TEMP/race-packages.txt"
           mapfile -t go_packages < "$RUNNER_TEMP/race-packages.txt"
           test "${#go_packages[@]}" -gt 0
           sh scripts/build-patched-xray.sh test -race -shuffle=on -count=1 -timeout 25m -json "${go_packages[@]}" 2>&1 |
@@ -874,8 +834,6 @@ jobs:
 
       - name: Summarize race timings
         if: ${{ always() }}
-        env:
-          RACE_SHARD: ${{ matrix.shard }}
         run: |
           python3 - <<'PY'
           import json
@@ -902,7 +860,7 @@ jobs:
                       durations[group].append((event["Elapsed"], name, event["Action"]))
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              print(f"### Race timings for {os.environ['RACE_SHARD']}", file=summary)
+              print("### Backend race timings", file=summary)
               for group, entries in durations.items():
                   print(f"\n#### Slowest {group}\n", file=summary)
                   if not entries:
@@ -914,59 +872,13 @@ jobs:
                       print(f"| {label} | {elapsed:.3f} | {status} |", file=summary)
           PY
 
-  # Keep the required Race and Node E2E checks stable. Matrix dependencies expose
-  # a summarized result, so require the latest execution of every named shard.
-  race:
-    name: Backend Race Tests
-    if: ${{ always() }}
-    needs: race-shards
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    env:
-      REQUIRED_JOBS: '["Race Tests (service)", "Race Tests (controller)", "Race Tests (subscription)", "Race Tests (remaining)"]'
-    steps:
-      - &require-ci-shards
-        name: Require every shard to succeed
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DEPENDENCY_RESULTS: ${{ toJSON(needs.*.result) }}
-        run: |
-          if ! jq -e 'length > 0 and all(.[]; . == "success")' <<< "$DEPENDENCY_RESULTS" > /dev/null; then
-            echo "Required job results: $DEPENDENCY_RESULTS" >&2
-            exit 1
-          fi
-          # The jobs API can still show a queued or running shard after needs succeeds.
-          for delay in 0 2 4 8 16; do
-            sleep "$delay"
-            # Keep successful jobs from earlier attempts on a partial rerun.
-            unresolved=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
-              jq -c --argjson required "$REQUIRED_JOBS" '
-                [.[] | .jobs[]] as $jobs
-                | [$required[] as $name
-                   | ([$jobs[] | select(.name == $name)] | max_by(.id)) as $latest
-                   | select($latest.status != "completed" or $latest.conclusion != "success")
-                   | {name: $name, status: ($latest.status // "missing"), conclusion: $latest.conclusion}]
-              ')
-            if [[ "$unresolved" == '[]' ]]; then
-              exit 0
-            fi
-            if jq -e 'any(.[]; .conclusion != null or (.status != "queued" and .status != "in_progress"))' <<< "$unresolved" > /dev/null; then
-              break
-            fi
-          done
-          jq -r '.[] | "\(.name): \(.conclusion // .status)"' <<< "$unresolved" >&2
-          exit 1
-
-  # Build the panels, core and test runner once for all Node E2E shards.
+  # Build the panels, cores and test runner once for both database engines.
   node-e2e-build:
     name: Build Node Test Binaries
     runs-on: ubuntu-latest
     outputs:
-      sqlite: ${{ steps.shards.outputs.sqlite }}
-      postgres: ${{ steps.shards.outputs.postgres }}
-      required-jobs: ${{ steps.shards.outputs.required-jobs }}
+      sqlite: ${{ steps.groups.outputs.sqlite }}
+      postgres: ${{ steps.groups.outputs.postgres }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -998,8 +910,8 @@ jobs:
           build_fixture c621ba9014a6aa21fd7c9ecf45655e44e24ebf13 "$bin_dir/x-ui-node-baseline"
           build_fixture d8e2613d679da347b69653f4571481d87e1942d2 "$bin_dir/x-ui-pre-upgrade"
 
-      - name: Validate coverage and generate shard matrices
-        id: shards
+      - name: Validate coverage and generate test groups
+        id: groups
         shell: bash
         run: |
           python3 - <<'PY'
@@ -1007,6 +919,7 @@ jobs:
           import os
           import subprocess
           from collections import Counter
+          import re
 
           sqlite = {
               "traffic": ["TestNodeGlobalTrafficHeartbeatChain"],
@@ -1042,21 +955,21 @@ jobs:
               "TestNodeMixedCRUDAndAccountingAfterRestart",
           ]
 
-          for engine, groups, expected, count in (
-              ("SQLite", sqlite, discovered, 5),
-              ("PostgreSQL", postgres, required_postgres, 2),
+          for engine, groups, expected in (
+              ("SQLite", sqlite, discovered),
+              ("PostgreSQL", postgres, required_postgres),
           ):
               assigned = Counter(test for selectors in groups.values() for test in selectors)
               wanted = Counter(expected)
-              if len(groups) != count or not all(groups.values()) or assigned != wanted:
+              if not groups or not all(groups.values()) or assigned != wanted:
                   raise SystemExit(
-                      f"{engine} shard coverage mismatch ({len(groups)}/{count} shards): "
+                      f"{engine} test coverage mismatch: "
                       f"missing {list((wanted - assigned).elements())}, "
                       f"unexpected or duplicated {list((assigned - wanted).elements())}"
                   )
               if any(test.split("/")[0] not in discovered for test in assigned):
                   raise SystemExit(f"{engine} references a test absent from the binary")
-              print(f"{engine}: {sum(assigned.values())} assignments across {count} shards")
+              print(f"{engine}: {sum(assigned.values())} assignments across {len(groups)} groups")
 
           # Keep optional-by-fixture variants visible as required SQLite passes.
           protobuf_variants = {
@@ -1072,31 +985,26 @@ jobs:
 
           def cases(groups, timeouts, required_variants):
               entries = []
-              for shard, selectors in groups.items():
+              for group, selectors in groups.items():
                   parents = [test.split("/")[0] for test in selectors]
-                  children = [test.split("/")[1] for test in selectors if "/" in test]
-                  pattern = "^(" + "|".join(parents) + ")$"
-                  if children:
-                      pattern += "/^(" + "|".join(children) + ")$"
+                  pattern = "|".join(
+                      "/".join("^" + re.escape(part) + "$" for part in test.split("/"))
+                      for test in selectors
+                  )
                   passes = selectors + [
                       f"{parent}/{variant}" for parent in parents for variant in required_variants.get(parent, [])
                   ]
                   entries.append({
-                      "shard": shard,
+                      "group": group,
                       "pattern": pattern,
-                      "timeout": timeouts[shard],
+                      "timeout": timeouts[group],
                       "passes": " ".join(passes),
                   })
-              return {"include": entries}
+              return entries
 
           outputs = {
               "sqlite": cases(sqlite, dict.fromkeys(sqlite, "20m"), sqlite_variants),
               "postgres": cases(postgres, dict.fromkeys(postgres, "10m"), protobuf_variants),
-              "required-jobs": [
-                  f"Node {engine} Tests ({shard})"
-                  for engine, groups in (("SQLite", sqlite), ("PostgreSQL", postgres))
-                  for shard in groups
-              ],
           }
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               for key, value in outputs.items():
@@ -1119,12 +1027,13 @@ jobs:
           compression-level: 0
           overwrite: true
   node-e2e-sqlite:
-    name: Node SQLite Tests (${{ matrix.shard }})
+    name: Node SQLite Tests
     needs: node-e2e-build
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.node-e2e-build.outputs.sqlite) }}
+    timeout-minutes: 65
+    env:
+      NODE_E2E_GROUPS: ${{ needs.node-e2e-build.outputs.sqlite }}
+      NODE_E2E_WORKERS: '2'
     steps:
       - &node-e2e-download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1132,12 +1041,8 @@ jobs:
           name: node-e2e-binaries-${{ github.sha }}
           path: ${{ runner.temp }}
       - &node-e2e-tests
-        name: Run Node E2E shard and verify required passes
+        name: Run Node E2E groups and verify required passes
         shell: bash
-        env:
-          TEST_PATTERN: ${{ matrix.pattern }}
-          TEST_TIMEOUT: ${{ matrix.timeout }}
-          REQUIRED_PASSES: ${{ matrix.passes }}
         run: |
           bin_dir="$RUNNER_TEMP/node-e2e-bin"
           mkdir -p "$bin_dir"
@@ -1153,27 +1058,53 @@ jobs:
           export XUI_NODE_E2E_PRE_UPGRADE_BINARY="$bin_dir/x-ui-pre-upgrade"
           export XUI_NODE_E2E_PRE_UPGRADE_XRAY_BINARY="$bin_dir/x-ui-pre-upgrade-xray"
 
-          log="$RUNNER_TEMP/node-e2e.log"
-          "$bin_dir/node-e2e.test" -test.run "$TEST_PATTERN" -test.count=1 -test.timeout "$TEST_TIMEOUT" -test.v 2>&1 | tee "$log"
-          if grep -q -- '--- SKIP' "$log"; then
-            echo "Node E2E skipped a test" >&2
-            exit 1
-          fi
-          read -ra required <<< "$REQUIRED_PASSES"
-          for test_name in "${required[@]}"; do
-            if ! grep -qF -- "--- PASS: $test_name " "$log"; then
-              echo "Missing Node E2E PASS: $test_name" >&2
-              exit 1
-            fi
-          done
+          python3 - <<'PY'
+          import concurrent.futures
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          def run_group(index, entry):
+              runner = Path(os.environ["RUNNER_TEMP"])
+              log = runner / f"node-e2e-{entry['group']}.log"
+              with log.open("w") as stream:
+                  result = subprocess.run(
+                      [runner / "node-e2e-bin" / "node-e2e.test",
+                       "-test.run", entry["pattern"], "-test.count=1", "-test.timeout",
+                       entry["timeout"], "-test.v"],
+                      env={**os.environ, "XUI_NODE_E2E_PORT_SHARD": str(index)},
+                      stdout=stream, stderr=subprocess.STDOUT,
+                  )
+              return log.read_text(), result.returncode
+
+          groups = json.loads(os.environ["NODE_E2E_GROUPS"])
+          if not groups:
+              raise SystemExit("No Node E2E test groups")
+          failed = False
+          with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ["NODE_E2E_WORKERS"])) as pool:
+              for entry, (output, code) in zip(groups, pool.map(run_group, range(len(groups)), groups), strict=True):
+                  print(f"::group::{entry['group']}")
+                  print(output, end="")
+                  print("::endgroup::")
+                  passed = set(re.findall(r"^\s*--- PASS: (\S+) ", output, re.MULTILINE))
+                  missing = set(entry["passes"].split()) - passed
+                  skipped = bool(re.search(r"^\s*--- SKIP: ", output, re.MULTILINE))
+                  if missing or skipped or code:
+                      failed = True
+                      print(f"::error::{entry['group']}: exit={code}, skipped={skipped}, missing passes={sorted(missing)}")
+          raise SystemExit(int(failed))
+          PY
 
   node-e2e-postgres:
-    name: Node PostgreSQL Tests (${{ matrix.shard }})
+    name: Node PostgreSQL Tests
     needs: node-e2e-build
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.node-e2e-build.outputs.postgres) }}
+    timeout-minutes: 30
+    env:
+      NODE_E2E_GROUPS: ${{ needs.node-e2e-build.outputs.postgres }}
+      NODE_E2E_WORKERS: '2'
     services:
       postgres:
         image: postgres:16
@@ -1198,12 +1129,11 @@ jobs:
     if: ${{ always() }}
     needs: [node-e2e-build, node-e2e-sqlite, node-e2e-postgres]
     runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    env:
-      REQUIRED_JOBS: ${{ needs.node-e2e-build.outputs.required-jobs }}
     steps:
-      - *require-ci-shards
+      - name: Require all Node synchronization checks to pass
+        env:
+          DEPENDENCY_RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'length == 3 and all(.[]; . == "success")' <<< "$DEPENDENCY_RESULTS"
 
   # The core pinned in go.mod as a real child process, driven over its gRPC API.
   # A skip naming the binary means it was never handed over, so it fails the job.
