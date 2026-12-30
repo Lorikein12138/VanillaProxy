@@ -9,6 +9,7 @@ import (
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidth"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
+	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
 )
 
@@ -201,6 +202,224 @@ func TestDemandIgnoresInvalidAndUnadmittedPermits(t *testing.T) {
 	}
 	if got := snapshotDemandTestRate(t, node); got != 0 || len(node.demand) != 0 {
 		t.Fatalf("invalid, zero or unadmitted permits created demand %d", got)
+	}
+}
+
+func startAutomaticDemandNode(t *testing.T, rate int64) *Node {
+	t.Helper()
+	node := startDemandTestNode(t, NodeConfig{
+		automaticPolicy: &nodePolicyFile{directory: t.TempDir(), name: "policy.json"},
+		ActivationWait:  50 * time.Millisecond,
+	})
+	installDemandIdentity(t, node, rate, "original")
+	return node
+}
+
+func installDemandIdentity(t *testing.T, node *Node, rate int64, credential string) {
+	t.Helper()
+	snapshot := bandwidthexchange.PolicySnapshot{
+		NodeID: nodeA, Generation: testGeneration,
+		Accounts: []bandwidthexchange.PolicyAccount{{
+			Email: "unchanged", ClientID: sharedClient, RequestedBitsPerSecond: rate,
+			VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", credential),
+		}},
+	}
+	state, err := node.buildPolicyState(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.mu.Lock()
+	node.installPolicyLocked(state)
+	node.mu.Unlock()
+}
+
+func TestDisconnectedNodeUsesOneLocalCapAndReturnsToLeases(t *testing.T) {
+	node := startAutomaticDemandNode(t, 800_000)
+	child, err := bandwidthipc.Dial(node.IPCInfo())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := child.Acquire(ctx, sharedClient, 10_000); err != nil {
+		t.Fatalf("disconnected local permit = %v", err)
+	}
+	if err := node.Acquire(ctx, sharedClient, 10_000); err != nil || time.Since(start) < 190*time.Millisecond {
+		t.Fatalf("IPC and sidecar permits bypassed local cap: %v, elapsed %v", err, time.Since(start))
+	}
+	if _, live := node.leases.Current(sharedClient); live {
+		t.Fatal("fallback created a lease")
+	}
+	// The same account's next large permit must queue at the hard local cap.
+	permit, _ := pendingDemandTestPermit(t, ctx, node, 32*1024)
+	if got := snapshotDemandTestRate(t, node); got == 0 || got > 800_000 {
+		t.Fatalf("invalid degraded demand = %d", got)
+	}
+	if err := node.withSnapshot(ctx, "test", func(bandwidthexchange.Snapshot) error {
+		applyDemandTestGrant(t, node, 0)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-permit:
+		t.Fatalf("zero grant must keep the permit queued, got %v", err)
+	case <-time.After(75 * time.Millisecond):
+	}
+	if err := node.withSnapshot(ctx, "test", func(bandwidthexchange.Snapshot) error {
+		applyDemandTestGrant(t, node, 800_000)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-permit; err != nil {
+		t.Fatalf("grant did not release the waiting permit: %v", err)
+	}
+}
+
+func TestHealthyExchangeWithoutGrantDoesNotOpenLocalCap(t *testing.T) {
+	node := startAutomaticDemandNode(t, mbps)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	permit, _ := pendingDemandTestPermit(t, ctx, node, 1)
+	for range 8 {
+		snapshotDemandTestRate(t, node)
+		select {
+		case err := <-permit:
+			t.Fatalf("permit finished during policy confirmation: %v", err)
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-permit; !errors.Is(err, context.Canceled) {
+		t.Fatalf("queued permit cancellation = %v", err)
+	}
+}
+
+func TestRecoveredControllerStopsFallbackWhileConfirmingPolicy(t *testing.T) {
+	node := startAutomaticDemandNode(t, mbps)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := node.Acquire(ctx, sharedClient, 1); err != nil {
+		t.Fatal(err)
+	}
+	for range 6 {
+		snapshotDemandTestRate(t, node)
+		time.Sleep(15 * time.Millisecond)
+	}
+	snapshotDemandTestRate(t, node)
+	short, stop := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer stop()
+	if err := node.Acquire(short, sharedClient, 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("healthy policy wait retained unlimited fallback time: %v", err)
+	}
+}
+
+func TestFallbackWithdrawAndCloseFenceQueuedPermits(t *testing.T) {
+	for _, closeNode := range []bool{false, true} {
+		node := startAutomaticDemandNode(t, 8_000)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		if err := node.Acquire(ctx, sharedClient, 1); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		old, _ := pendingDemandTestPermit(t, ctx, node, bandwidth.MaxChunkBytes)
+		want := bandwidthlease.ErrNoActiveLease
+		if closeNode {
+			want = errNodeClosed
+			if err := node.Close(); err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+		} else {
+			installDemandIdentity(t, node, 8_000, "rotated")
+		}
+		if err := <-old; !errors.Is(err, want) {
+			cancel()
+			t.Fatalf("old local permit returned %v, want %v", err, want)
+		}
+		cancel()
+	}
+}
+
+func TestDemandRateReductionRequeuesSameIdentity(t *testing.T) {
+	node := startAutomaticDemandNode(t, 12_000)
+	applyDemandTestGrant(t, node, 12_000)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	permit, _ := pendingDemandTestPermit(t, ctx, node, 512)
+	installDemandIdentity(t, node, 8_000, "original")
+	if got := snapshotDemandTestRate(t, node); got == 0 || got > 8_000 {
+		t.Fatalf("reduction lost queued demand or kept the old limit: %d", got)
+	}
+	if err := node.withSnapshot(ctx, "test", func(bandwidthexchange.Snapshot) error {
+		applyDemandTestGrant(t, node, 8_000)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-permit; err != nil {
+		t.Fatalf("same account's transfer interrupted by reduction: %v", err)
+	}
+	old, _ := pendingDemandTestPermit(t, ctx, node, 32*1024)
+	installDemandIdentity(t, node, 8_000, "rotated")
+	if err := <-old; !errors.Is(err, bandwidthlease.ErrNoActiveLease) {
+		t.Fatalf("changed credentials retained pending permit: %v", err)
+	}
+}
+
+func TestRateReductionPreservesLiveZeroAndInvalidatesPendingChallenge(t *testing.T) {
+	node := startAutomaticDemandNode(t, 12_000)
+	applyDemandTestGrant(t, node, 0)
+	old, err := node.leases.Issue(sharedClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installDemandIdentity(t, node, 8_000, "original")
+	if err := node.leases.Apply(bandwidthlease.Grant{Challenge: old, BitsPerSecond: 12_000}); !errors.Is(err, bandwidthlease.ErrInvalidGrant) {
+		t.Fatalf("pending challenge survived a rate reduction: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	if err := node.Acquire(ctx, sharedClient, 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("rate reduction canceled the live zero decision: %v", err)
+	}
+}
+
+func TestRotatingOneOfSeveralAliasesWithdrawsSharedWaiters(t *testing.T) {
+	node := startAutomaticDemandNode(t, 12_000)
+	install := func(credential string) {
+		snapshot := bandwidthexchange.PolicySnapshot{
+			NodeID: nodeA, Generation: testGeneration,
+			Accounts: []bandwidthexchange.PolicyAccount{
+				{
+					Email: "first", ClientID: sharedClient, RequestedBitsPerSecond: 12_000,
+					VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", credential),
+				},
+				{
+					Email: "second", ClientID: sharedClient, RequestedBitsPerSecond: 12_000,
+					VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", "second"),
+				},
+			},
+		}
+		state, err := node.buildPolicyState(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node.mu.Lock()
+		node.installPolicyLocked(state)
+		node.mu.Unlock()
+	}
+	install("first")
+	applyDemandTestGrant(t, node, 12_000)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	old, _ := pendingDemandTestPermit(t, ctx, node, 32*1024)
+	install("rotated")
+	if err := <-old; !errors.Is(err, bandwidthlease.ErrNoActiveLease) {
+		t.Fatalf("old alias retained its permit: %v", err)
 	}
 }
 

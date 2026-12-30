@@ -1,17 +1,20 @@
 package bandwidthruntime
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
@@ -45,13 +48,19 @@ func configureNodePolicyFile(dir *os.Root, path string) (*nodePolicyFile, error)
 
 type nodePolicyState struct {
 	digest   string
+	snapshot bandwidthexchange.PolicySnapshot
 	accounts map[string]nodePolicyAccount
 	rates    map[string]int64
+	owners   map[string]map[string]nodePolicyAccount // all enrolled aliases of each managed ID
 }
 
 type nodePolicyAccount struct {
 	clientID string
 	bindings map[bandwidthexchange.PolicyBinding]struct{}
+}
+
+func sameNodeAccount(a, b nodePolicyAccount) bool {
+	return a.clientID == b.clientID && maps.Equal(a.bindings, b.bindings)
 }
 
 type automaticNodePolicy struct {
@@ -62,8 +71,9 @@ type automaticNodePolicy struct {
 	applyMu sync.Mutex
 	// The immutable state pointer is protected by Node.mu.
 	state *nodePolicyState
-	// The durable digest is protected by applyMu.
-	durableDigest string
+	// Shared by full policy writes and exchange withdrawals under Node.mu.
+	durableDigest    string
+	savedWithdrawals string
 }
 
 func (n *Node) startAutomaticPolicy(config NodeConfig) error {
@@ -72,16 +82,29 @@ func (n *Node) startAutomaticPolicy(config NodeConfig) error {
 		authorize: config.Authorize,
 	}
 	n.policy = policy
-	snapshot, err := policy.file.load()
-	if err != nil || snapshot == nil {
+	saved, err := policy.file.load()
+	if err != nil || saved == nil {
 		return err
 	}
-	state, err := n.buildPolicyState(*snapshot)
+	state, err := n.buildPolicyState(saved.Snapshot)
 	if err != nil {
 		return err
 	}
 	n.installPolicyLocked(state)
-	policy.durableDigest = state.digest
+	if saved.Withdrawals == "" {
+		policy.durableDigest = state.digest
+	} else {
+		if len(saved.Withdrawals) != len(n.clientIDs) || strings.Trim(saved.Withdrawals, "NW") != "" {
+			return errors.New("invalid stored bandwidth withdrawals")
+		}
+		policy.savedWithdrawals = saved.Withdrawals
+		n.controls = make(map[string]byte)
+		for i, id := range n.clientIDs {
+			if saved.Withdrawals[i] == withdrawnStatus {
+				n.controls[id] = withdrawnStatus
+			}
+		}
+	}
 	return nil
 }
 
@@ -95,13 +118,14 @@ func (panel *PanelRuntime) AutomaticAccountLookup() func(protocol, email, creden
 	}
 	n.mu.Lock()
 	state := n.policy.state
+	controls := maps.Clone(n.controls)
 	n.mu.Unlock()
 	if state == nil {
 		return func(string, string, string) (string, bool) { return "", false }
 	}
 	return func(protocol, email, credential string) (string, bool) {
 		account, ok := state.accounts[email]
-		if !ok {
+		if !ok || controls[account.clientID] == withdrawnStatus {
 			return "", false
 		}
 		binding := bandwidthexchange.PolicyBinding{
@@ -120,8 +144,9 @@ func (panel *PanelRuntime) XrayAutomaticAccounts() func(protocol, email, credent
 
 // PolicyHandler serves the optional node-only endpoint. activate calls install
 // while holding the child lifecycle lock, then activates the resulting config.
-// install's bool reports whether the live policy changed, including when a
-// failure happened after the policy file was atomically replaced.
+// install's bool reports whether account bindings changed, including when a
+// failure happened after the policy file was atomically replaced. Rate-only
+// changes are live at the shared gate and need no child reactivation.
 func (panel *PanelRuntime) PolicyHandler(activate func(context.Context, func() (bool, error)) (XrayPolicyLiveAccounts, error)) http.Handler {
 	n := panel.Node()
 	if n == nil || n.policy == nil || activate == nil {
@@ -218,8 +243,9 @@ func (n *Node) buildPolicyState(snapshot bandwidthexchange.PolicySnapshot) (*nod
 		return nil, errors.New("stored bandwidth policy node or generation mismatch")
 	}
 	state := &nodePolicyState{
-		digest: snapshot.Digest(), accounts: make(map[string]nodePolicyAccount, len(snapshot.Accounts)),
-		rates: make(map[string]int64),
+		snapshot: snapshot,
+		digest:   snapshot.Digest(), accounts: make(map[string]nodePolicyAccount, len(snapshot.Accounts)),
+		rates: make(map[string]int64), owners: make(map[string]map[string]nodePolicyAccount),
 	}
 	for _, account := range snapshot.Accounts {
 		bindings := account.EffectiveBindings()
@@ -231,6 +257,10 @@ func (n *Node) buildPolicyState(snapshot bandwidthexchange.PolicySnapshot) (*nod
 		if account.ClientID == "" {
 			continue
 		}
+		if state.owners[account.ClientID] == nil {
+			state.owners[account.ClientID] = make(map[string]nodePolicyAccount)
+		}
+		state.owners[account.ClientID][account.Email] = state.accounts[account.Email]
 		state.rates[account.ClientID] = account.RequestedBitsPerSecond
 	}
 	if state.digest == "" || len(state.rates) > bandwidthexchange.MaxClients {
@@ -251,37 +281,72 @@ func (n *Node) applyPolicy(ctx context.Context, snapshot bandwidthexchange.Polic
 	var err error
 	if n.policy.durableDigest != state.digest {
 		var replaced bool
-		replaced, err = n.policy.file.save(snapshot)
+		replaced, err = n.policy.file.save(snapshot, "")
 		if !replaced {
 			return false, err
 		}
+		// Even if the directory sync failed, the file now has no markers.
+		n.policy.savedWithdrawals = ""
 		if err == nil {
 			n.policy.durableDigest = state.digest
 		} else {
 			n.policy.durableDigest = ""
 		}
 	}
-	if n.policy.state != nil && n.policy.state.digest == state.digest {
-		return false, err
+	// A full authenticated publication can reauthorize an ID omitted from
+	// the running child, even if only a rate changed or a policy rolled back.
+	restored := false
+	for id, mode := range n.controls {
+		if mode == withdrawnStatus {
+			delete(n.controls, id)
+			restored = true
+		}
 	}
+	if n.policy.state != nil && n.policy.state.digest == state.digest {
+		return restored, err
+	}
+	changed := restored || n.policy.state == nil || !maps.EqualFunc(n.policy.state.accounts, state.accounts, sameNodeAccount)
 	n.installPolicyLocked(state)
-	return true, err
+	return changed, err
 }
 
 func (n *Node) installPolicyLocked(state *nodePolicyState) {
 	for id, oldRate := range n.clientRates {
-		if rate := state.rates[id]; rate < oldRate {
+		old := n.policy.state
+		if old == nil || len(state.owners[id]) == 0 || !maps.EqualFunc(old.owners[id], state.owners[id], sameNodeAccount) {
 			n.revokeClientLocked(id)
+			continue
+		}
+		if rate := state.rates[id]; rate != oldRate {
+			n.stopFallbackLocked(id, "rate changed")
+			if rate < oldRate {
+				// The old ceiling and pending challenge are invalid, but the
+				// exact same authenticated account can keep waiting.
+				n.leases.Reduce(id)
+			}
 		}
 	}
 	n.clientRates = state.rates
+	n.controls = nil
+	n.warmingUp = false
 	n.clientIDs = slices.Sorted(maps.Keys(state.rates))
 	n.policy.state = state
 	close(n.changed)
 	n.changed = make(chan struct{})
 }
 
-func (file nodePolicyFile) load() (*bandwidthexchange.PolicySnapshot, error) {
+// A normal policy file keeps the original wire format. After an authenticated
+// withdrawal the same atomic private file also records the revoked positions.
+// Keeping the exact original snapshot lets a restarted node process further
+// withdrawals against the authority's last acknowledged digest.
+type storedNodePolicy struct {
+	Snapshot    bandwidthexchange.PolicySnapshot `json:"snapshot"`
+	Withdrawals string                           `json:"withdrawals"`
+}
+
+const maxStoredPolicy = bandwidthexchange.MaxPolicyBody + bandwidthexchange.MaxClients + 64
+
+func (file nodePolicyFile) load() (*storedNodePolicy, error) {
 	dir, err := os.OpenRoot(file.directory)
 	if err != nil {
 		return nil, err
@@ -303,16 +368,30 @@ func (file nodePolicyFile) load() (*bandwidthexchange.PolicySnapshot, error) {
 	if err != nil || !os.SameFile(info, opened) || !isPrivatePanelTokenFile(f, opened) {
 		return nil, errors.New("automatic bandwidth policy file requires private permissions")
 	}
-	snapshot, err := bandwidthexchange.ReadPolicySnapshot(f)
-	if err != nil {
-		return nil, err
+	data, err := io.ReadAll(io.LimitReader(f, maxStoredPolicy+1))
+	if err != nil || len(data) > maxStoredPolicy {
+		return nil, errors.New("cannot read stored automatic bandwidth policy")
 	}
-	return &snapshot, nil
+	if snapshot, err := bandwidthexchange.ReadPolicySnapshot(bytes.NewReader(data)); err == nil {
+		return &storedNodePolicy{Snapshot: snapshot}, nil
+	}
+	var stored storedNodePolicy
+	if err := json.Unmarshal(data, &stored, json.RejectUnknownMembers(true)); err != nil ||
+		stored.Snapshot.Validate() != nil || !strings.Contains(stored.Withdrawals, "W") {
+		return nil, errors.New("invalid stored automatic bandwidth policy")
+	}
+	return &stored, nil
 }
 
-func (file nodePolicyFile) save(snapshot bandwidthexchange.PolicySnapshot) (bool, error) {
-	data, err := json.Marshal(snapshot)
-	if err != nil || len(data) > bandwidthexchange.MaxPolicyBody {
+func (file nodePolicyFile) save(snapshot bandwidthexchange.PolicySnapshot, withdrawals string) (bool, error) {
+	var record any = snapshot
+	maxBytes := bandwidthexchange.MaxPolicyBody
+	if withdrawals != "" {
+		record = storedNodePolicy{Snapshot: snapshot, Withdrawals: withdrawals}
+		maxBytes = maxStoredPolicy
+	}
+	data, err := json.Marshal(record)
+	if err != nil || len(data) > maxBytes {
 		return false, errors.New("invalid automatic bandwidth policy size")
 	}
 	dir, err := os.OpenRoot(file.directory)

@@ -115,6 +115,60 @@ func TestSessionQueuedWriteHonorsCancellation(t *testing.T) {
 	}
 }
 
+func TestSessionDisconnectBeforeSubmissionReconnectsOnce(t *testing.T) {
+	var charged atomic.Int64
+	_, c := startGate(t, func(_ context.Context, id string, size int) error {
+		if id == "queued" {
+			charged.Add(int64(size))
+		}
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := c.Acquire(ctx, "warm", 1); err != nil {
+		t.Fatal(err)
+	}
+	session, err := c.getSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.writer <- struct{}{}
+	defer func() { <-session.writer }()
+	result := make(chan error, 1)
+	go func() { result <- c.Acquire(ctx, "queued", 41) }()
+	for len(session.slots) == 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("queued call never reached the session")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	session.conn.Close()
+	if err := <-result; err != nil || charged.Load() != 41 {
+		t.Fatalf("queued permit after reconnect = %v, charged %d", err, charged.Load())
+	}
+}
+
+func TestExplicitDenialIsDistinctFromLostSession(t *testing.T) {
+	var deniedCalls atomic.Int64
+	_, c := startGate(t, func(_ context.Context, id string, _ int) error {
+		if id == "warm" {
+			return nil
+		}
+		deniedCalls.Add(1)
+		return errors.New("revoked account")
+	})
+	if err := c.Acquire(t.Context(), "denied", 1); !errors.Is(err, ErrPermitDenied) {
+		t.Fatalf("first permit denial = %v", err)
+	}
+	if err := c.Acquire(t.Context(), "warm", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Acquire(t.Context(), "denied", 1); !errors.Is(err, ErrPermitDenied) || deniedCalls.Load() != 2 {
+		t.Fatalf("session denial = %v, calls %d", err, deniedCalls.Load())
+	}
+}
+
 func TestNodePendingLimitAcrossAccounts(t *testing.T) {
 	server, _ := startGate(t, func(context.Context, string, int) error { return nil })
 	for i := 0; i < maxPending/nodeAccountSlots; i++ {

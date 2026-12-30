@@ -14,6 +14,25 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
 )
 
+func TestRateOnlyPolicyRetryPreservesLiveBindings(t *testing.T) {
+	node := startAutomaticDemandNode(t, 12_000)
+	snapshot := bandwidthexchange.PolicySnapshot{
+		NodeID: nodeA, Generation: testGeneration,
+		Accounts: []bandwidthexchange.PolicyAccount{{
+			Email: "unchanged", ClientID: sharedClient, RequestedBitsPerSecond: 8_000,
+			VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", "original"),
+		}},
+	}
+	state, err := node.buildPolicyState(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.policy.durableDigest = snapshot.Digest()
+	if changed, err := node.applyPolicy(t.Context(), snapshot, state); err != nil || changed || node.clientRates[sharedClient] != 8_000 {
+		t.Fatalf("rate-only update required child reactivation or lost the new cap: changed=%t err=%v", changed, err)
+	}
+}
+
 func TestAutomaticNodePolicyActivationAndRestart(t *testing.T) {
 	spec := `{"node":` + strings.Replace(testPanelNode, `"id":`, `"allowUnmeteredXrayAccounts":true,"id":`, 1) + `}`
 	path, _ := writePanelTestConfig(t, spec, testPanelToken)
@@ -147,6 +166,16 @@ func TestAutomaticNodePolicyActivationAndRestart(t *testing.T) {
 	ack, err = bandwidthexchange.ReadPolicyAck(response.Body)
 	if err != nil || changes != 1 || !slices.Equal(ack.ReadyEmails, []string{"Exact.User", "Exempt.User"}) {
 		t.Fatalf("unchanged policy did not refresh sorted live readiness: %v, %v, installed changes %d", ack, err, changes)
+	}
+	snapshot.Accounts[1].RequestedBitsPerSecond = 2000
+	data, err = json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = send(string(data), "https", authorized, http.StatusOK)
+	ack, err = bandwidthexchange.ReadPolicyAck(response.Body)
+	if err != nil || changes != 1 || ack.Digest != snapshot.Digest() || panel.Node().clientRates["auto-user"] != 2000 {
+		t.Fatalf("rate-only update required child reactivation or lost the new cap: %v, %v, changes %d", ack, err, changes)
 	}
 	leaseNode := panel.Node()
 	challenge, err := leaseNode.leases.Issue("auto-user")

@@ -190,6 +190,45 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 	}
 }
 
+func TestBandwidthCapacityTracksIncompleteSharedPolicies(t *testing.T) {
+	cfg := automaticTestPanel("https://example.test")
+	auto, err := startAutomaticAuthority(cfg, &testBandwidthInventory{}, &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel := &PanelRuntime{automaticPolicy: auto}
+	project := func(rows []BandwidthAccount) BandwidthPolicyCapacity {
+		t.Helper()
+		result, err := panel.ProjectBandwidthPolicyCapacity(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	rows := make([]BandwidthAccount, bandwidthexchange.MaxClients+1)
+	for i := range rows {
+		rows[i] = capacityTestAccount(i+1, 1000)
+	}
+	shared := rows[len(rows)-1]
+	shared.Attachments["node:99"] = shared.Attachments[firstBandwidthKey]
+	before := project(rows)
+	if before[nodeA].usage.ClientIDs != bandwidthexchange.MaxClients+1 {
+		t.Fatal("missing remote peer removed a healthy managed binding from the projection")
+	}
+	if err := project(rows).ValidateTransition(before); err != nil {
+		t.Fatalf("unchanged overflow must remain editable: %v", err)
+	}
+	delete(shared.Attachments, "node:99")
+	after := project(rows)
+	var capacity *bandwidthexchange.PolicyCapacityError
+	if err := after.ValidateTransition(before); !errors.As(err, &capacity) || capacity.Dimension != "managed client IDs" {
+		t.Fatalf("completing a shared policy on an over-capacity peer returned %v", err)
+	}
+	if err := project(rows[1:]).ValidateTransition(before); err != nil {
+		t.Fatalf("making room must allow completing a shared policy: %v", err)
+	}
+}
+
 func TestBandwidthCapacityAllowsOnlyProgressOnExistingOverflow(t *testing.T) {
 	original := enrolledAccount{account: bandwidthexchange.PolicyAccount{Email: "same@example.test"}}
 	replacement := enrolledAccount{account: bandwidthexchange.PolicyAccount{Email: "next@example.test"}}

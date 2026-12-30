@@ -45,6 +45,10 @@ const (
 
 var errPermitWindowElapsed = errors.New("bandwidth ipc: permit wait window elapsed")
 
+// ErrPermitDenied is an authenticated refusal by the gate. A lost or
+// unverifiable response remains an error and is never a permit.
+var ErrPermitDenied = errors.New("bandwidth ipc: permit denied by gate")
+
 // Gate grants bytes for one client. Implementations should honor cancellation.
 type Gate func(context.Context, string, int) error
 
@@ -264,6 +268,7 @@ func (s *Server) servePermit(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(permitProof, authenticate(s.secret, "pending", body))
 		w.WriteHeader(http.StatusAccepted)
 	default:
+		w.Header().Set(permitProof, authenticate(s.secret, "denied", body))
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 }
@@ -396,6 +401,7 @@ func (c *Client) Acquire(ctx context.Context, clientID string, size int) error {
 		return err
 	}
 	defer func() { <-q.slots; c.leaveAccount(clientID, q) }()
+	reconnected := false
 	for {
 		if err := c.ctx.Err(); err != nil {
 			return err
@@ -407,6 +413,12 @@ func (c *Client) Acquire(ctx context.Context, clientID string, size int) error {
 			err := c.acquireSession(ctx, clientID, size)
 			if err != nil && c.ctx.Err() != nil {
 				return c.ctx.Err()
+			}
+			if !reconnected && errors.Is(err, errBeforeSubmit) {
+				// No frame was written. Reconnect over the same authenticated
+				// protocol once; never replay a submitted or ambiguous charge.
+				reconnected = true
+				continue
 			}
 			if !errors.Is(err, errAccountBusy) {
 				return err
@@ -456,12 +468,17 @@ func (c *Client) requestPermit(ctx context.Context, clientID string, size int) (
 		purpose = "permit"
 	case http.StatusAccepted:
 		purpose = "pending"
+	case http.StatusServiceUnavailable:
+		purpose = "denied"
 	default:
 		return false, fmt.Errorf("bandwidth ipc: permit denied (HTTP %d)", response.StatusCode)
 	}
 	proof := response.Header.Values(permitProof)
 	if len(proof) != 1 || !hmac.Equal([]byte(proof[0]), []byte(authenticate(c.secret, purpose, body))) {
 		return false, fmt.Errorf("bandwidth ipc: server did not authenticate the %s response", purpose)
+	}
+	if purpose == "denied" {
+		return false, ErrPermitDenied
 	}
 	if response.Header.Get(sessionHeader) == "1" {
 		c.supportsSession.Store(true)

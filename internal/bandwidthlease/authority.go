@@ -56,6 +56,14 @@ func NewAuthority(now func() time.Time) *Authority {
 	}
 }
 
+// WarmingUp identifies a controller restart separately from ordinary
+// competition for capacity or a pending rate reduction.
+func (a *Authority) WarmingUp() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.now().Before(a.warmUntil)
+}
+
 // WithinLimits reports whether the authority has finished warming up and all
 // outstanding reservations fit the supplied limits. It does not release any
 // reservations or guarantee that a client currently has a lease.

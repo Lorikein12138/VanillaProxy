@@ -15,6 +15,27 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+func TestRateOnlyBandwidthUpdateKeepsCoreOnKernelFailure(t *testing.T) {
+	cfg := vlessRotationConfig(t)
+	cfg.InboundConfigs[0].Listen = []byte(`"127.0.0.1"`)
+	current := startAuthorizationCore(t, cfg)
+	setTestBandwidthAuthorityPeer(t, 0)
+	node := &managedBandwidthNode{panel: clientBandwidthAuthority.Load(), xrayPolicyReady: true}
+	previous := activeBandwidthNode.Swap(node)
+	t.Cleanup(func() { activeBandwidthNode.Store(previous) })
+	kernelFailure := errors.New("injected kernel reconcile failure")
+	svc := &XrayService{}
+	_, err := svc.ApplyBandwidthXrayPolicy(t.Context(), node.panel, func() (bool, error) {
+		return false, nil
+	}, func(bool) error { return kernelFailure })
+	if !errors.Is(err, kernelFailure) || node.xrayPolicyReady || node.xrayPolicyPending {
+		t.Fatalf("kernel failure status = %v, ready=%t pending=%t", err, node.xrayPolicyReady, node.xrayPolicyPending)
+	}
+	if !current.IsRunning() || currentXrayProcess() != current {
+		t.Fatal("rate-only update stopped an unrelated healthy core")
+	}
+}
+
 func TestBandwidthKernelReconcileWorksDuringXrayLifecycleAndStopsOnShutdown(t *testing.T) {
 	panel := setupBandwidthSaveNode(t)
 	marker := errors.New("kernel apply result")

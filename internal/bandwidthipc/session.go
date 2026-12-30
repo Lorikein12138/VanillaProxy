@@ -34,7 +34,10 @@ const (
 	tagLength            = 16
 )
 
-var errSession = errors.New("bandwidth ipc: permit session unavailable")
+var (
+	errSession      = errors.New("bandwidth ipc: permit session unavailable")
+	errBeforeSubmit = errors.New("bandwidth ipc: session closed before submission")
+)
 
 // The client and server both contribute a fresh nonce. Direction-specific
 // keys bind every frame to this exact authenticated session.
@@ -334,7 +337,7 @@ func (c *Client) acquireSession(ctx context.Context, id string, size int) error 
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	case <-s.done:
-		return errSession
+		return errBeforeSubmit
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -343,11 +346,17 @@ func (c *Client) acquireSession(ctx context.Context, id string, size int) error 
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-s.done:
-		return errSession
+		return errBeforeSubmit
 	}
 	if err := ctx.Err(); err != nil {
 		<-s.writer
 		return err
+	}
+	select {
+	case <-s.done:
+		<-s.writer
+		return errBeforeSubmit
+	default:
 	}
 	s.sequence++
 	seq := s.sequence
@@ -368,7 +377,7 @@ func (c *Client) acquireSession(ctx context.Context, id string, size int) error 
 			return errAccountBusy
 		}
 		if op != granted {
-			return errSession
+			return ErrPermitDenied
 		}
 		return ctx.Err()
 	case <-s.done:

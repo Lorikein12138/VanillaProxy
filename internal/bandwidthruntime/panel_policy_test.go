@@ -180,14 +180,18 @@ func TestNodeOnlyBandwidthStatusIgnoresUncappedUnmanagedAttachment(t *testing.T)
 	}
 	delete(row.Policy.NodeBitsPerSecond, uncapped)
 	row.Policy.TotalBitsPerSecond = 2000
-	if shared, err := auto.enrollment(row); err != nil || shared.available || len(shared.peers) != 0 {
-		t.Fatalf("positive total requires every active attachment: %+v, %v", shared, err)
+	shared, err := auto.enrollment(row)
+	if err != nil || shared.available || len(shared.peers) != 1 || shared.peers[nodeA].account.RequestedBitsPerSecond != 1500 {
+		t.Fatalf("positive total lost a supported peer or hid an attachment gap: %+v, %v", shared, err)
 	}
 	if available, pending, unavailable := panel.ClientBandwidthPolicyReadiness(row); available || !pending || !slices.Equal(unavailable, []string{uncapped}) {
-		t.Errorf("previous node-only cap needs revocation: available=%t pending=%t unavailable=%v", available, pending, unavailable)
+		t.Errorf("updated shared cap needs confirmation: available=%t pending=%t unavailable=%v", available, pending, unavailable)
 	}
-	auto.ack[nodeA] = acknowledgedBandwidthPolicy{clientIDs: map[string]struct{}{}}
+	auto.ack[nodeA] = acknowledgedBandwidthPolicy{
+		accounts: map[int]enrolledAccount{id: shared.peers[nodeA]}, clientIDs: map[string]struct{}{wanted.account.ClientID: {}},
+		readyEmails: map[string]struct{}{email: {}}, current: true,
+	}
 	if available, pending, unavailable := panel.ClientBandwidthPolicyReadiness(row); available || pending || !slices.Equal(unavailable, []string{uncapped}) {
-		t.Errorf("after revocation: available=%t pending=%t unavailable=%v", available, pending, unavailable)
+		t.Errorf("after healthy peer acknowledgement: available=%t pending=%t unavailable=%v", available, pending, unavailable)
 	}
 }

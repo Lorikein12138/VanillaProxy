@@ -54,14 +54,17 @@ type Node struct {
 	activationWait time.Duration
 	policy         *automaticNodePolicy
 
-	mu       sync.Mutex
-	lastWall time.Time
-	demand   map[string]*clientDemand
-	now      func() time.Time
-	changed  chan struct{}
-	closed   bool
-	close    sync.Once
-	closeErr error
+	mu           sync.Mutex
+	lastWall     time.Time
+	lastExchange time.Time
+	warmingUp    bool
+	controls     map[string]byte
+	demand       map[string]*clientDemand
+	now          func() time.Time
+	changed      chan struct{}
+	closed       bool
+	close        sync.Once
+	closeErr     error
 }
 
 var errNodeClosed = errors.New("bandwidth node runtime is closed")
@@ -162,7 +165,7 @@ func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) e
 		n.mu.Unlock()
 		return errNodeClosed
 	}
-	if _, managed := n.clientRates[clientID]; !managed {
+	if _, managed := n.clientRates[clientID]; !managed || n.controls[clientID] == withdrawnStatus {
 		n.mu.Unlock()
 		return bandwidthlease.ErrNoActiveLease
 	}
@@ -192,18 +195,9 @@ func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) e
 			demand.waiters[permit] = cancel
 		}
 	}
-	changed := n.changed
 	n.mu.Unlock()
 
-	// On the first permit a node with no lease needs two root polls: one to
-	// advertise the challenge and one to receive the grant. Wait briefly
-	// for those polls, then fail closed if they cannot complete in time.
-	var activation *time.Timer
-	defer func() {
-		if activation != nil {
-			activation.Stop()
-		}
-	}()
+	var activation time.Time
 	var err error
 	for {
 		err = n.leases.Wait(ctx, clientID, payloadBytes)
@@ -213,22 +207,15 @@ func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) e
 			!errors.Is(err, bandwidthlease.ErrNoActiveLease) {
 			break
 		}
-		nextChanged := n.changed
+		if activation.IsZero() {
+			activation = time.Now().Add(n.activationWait)
+		}
+		retry, result := n.awaitActivationLocked(ctx, clientID, payloadBytes, demand, activation)
+		if !retry {
+			err = result
+			break
+		}
 		n.mu.Unlock()
-		if activation == nil {
-			activation = time.NewTimer(n.activationWait)
-		}
-		select {
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-activation.C:
-			err = bandwidthlease.ErrNoActiveLease
-		case <-changed:
-			changed = nextChanged
-			continue
-		}
-		n.mu.Lock()
-		break
 	}
 	defer n.mu.Unlock()
 	currentDemand := demand != nil && n.demand[clientID] == demand
@@ -236,6 +223,8 @@ func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) e
 		err = errNodeClosed
 	} else if _, managed := n.clientRates[clientID]; !managed || (demand != nil && !currentDemand) {
 		err = bandwidthlease.ErrNoActiveLease
+	} else if ctx.Err() != nil {
+		err = ctx.Err()
 	}
 	if demand != nil {
 		delete(demand.waiters, permit)
@@ -251,6 +240,7 @@ func (n *Node) acquire(ctx context.Context, clientID string, payloadBytes int) e
 			demand.stopProbe()
 		}
 		if currentDemand && demand.pending == 0 && demand.lastAdmitted.IsZero() {
+			n.stopFallbackLocked(clientID, "demand canceled")
 			delete(n.demand, clientID)
 		}
 	}
@@ -293,18 +283,40 @@ func (n *Node) withSnapshot(ctx context.Context, _ string, use func(bandwidthexc
 			}
 		}
 		if requested == 0 {
+			n.stopFallbackLocked(clientID, "idle")
 			delete(n.demand, clientID)
 		}
 		if requested > 0 || active {
 			clients = append(clients, bandwidthexchange.ClientDemand{ClientID: clientID, RequestedBitsPerSecond: requested, FullShare: fullShare})
 		}
 	}
-	err := use(bandwidthexchange.Snapshot{Generation: n.generation, Clients: clients, ActiveCeilings: activeCeilings})
+	var status string
+	err := use(bandwidthexchange.Snapshot{
+		Generation: n.generation, Clients: clients, ActiveCeilings: activeCeilings,
+		ReportStatus: func(value string) { status = value },
+	})
 	// Snapshot processing can apply a grant. Record the change before another
 	// permit can be counted, without looking up the rate on each permit.
 	appliedAt := n.observeTimeLocked()
+	var persistErr error
+	if err == nil {
+		n.lastExchange = time.Now()
+		persistErr = n.applyExchangeStatusLocked(status)
+	}
 	for clientID, demand := range n.demand {
-		grant, _ := n.leases.Current(clientID)
+		grant, remaining := n.leases.Decision(clientID)
+		if remaining > 0 {
+			n.stopFallbackLocked(clientID, "lease applied")
+		} else if f := demand.fallback; f != nil && err == nil {
+			switch {
+			case n.unavailableLocked(clientID):
+				f.recovering = time.Time{}
+			case f.recovering.IsZero():
+				f.recovering = n.lastExchange
+			case n.lastExchange.Sub(f.recovering) >= n.activationWait:
+				n.stopFallbackLocked(clientID, "controller awaiting allocation")
+			}
+		}
 		demand.observeGrant(appliedAt, grant.BitsPerSecond)
 	}
 	if err != nil {
@@ -312,7 +324,7 @@ func (n *Node) withSnapshot(ctx context.Context, _ string, use func(bandwidthexc
 	}
 	close(n.changed)
 	n.changed = make(chan struct{})
-	return nil
+	return persistErr
 }
 
 func (n *Node) observeTimeLocked() time.Time {
@@ -329,6 +341,7 @@ func (n *Node) observeTimeLocked() time.Time {
 
 func (n *Node) revokeClientLocked(clientID string) {
 	if demand := n.demand[clientID]; demand != nil {
+		n.stopFallbackLocked(clientID, "withdrawn")
 		for _, cancel := range demand.waiters {
 			cancel()
 		}
