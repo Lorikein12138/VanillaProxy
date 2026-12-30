@@ -217,7 +217,8 @@ func startAutomaticDemandNode(t *testing.T, rate int64) *Node {
 
 func installDemandIdentity(t *testing.T, node *Node, rate int64, credential string) {
 	t.Helper()
-	snapshot := bandwidthexchange.PolicySnapshot{NodeID: nodeA, Generation: testGeneration,
+	snapshot := bandwidthexchange.PolicySnapshot{
+		NodeID: nodeA, Generation: testGeneration,
 		Accounts: []bandwidthexchange.PolicyAccount{{
 			Email: "unchanged", ClientID: sharedClient, RequestedBitsPerSecond: rate,
 			VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", credential),
@@ -390,12 +391,17 @@ func TestRateReductionPreservesLiveZeroAndInvalidatesPendingChallenge(t *testing
 func TestRotatingOneOfSeveralAliasesWithdrawsSharedWaiters(t *testing.T) {
 	node := startAutomaticDemandNode(t, 12_000)
 	install := func(credential string) {
-		snapshot := bandwidthexchange.PolicySnapshot{NodeID: nodeA, Generation: testGeneration,
+		snapshot := bandwidthexchange.PolicySnapshot{
+			NodeID: nodeA, Generation: testGeneration,
 			Accounts: []bandwidthexchange.PolicyAccount{
-				{Email: "first", ClientID: sharedClient, RequestedBitsPerSecond: 12_000,
-					VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", credential)},
-				{Email: "second", ClientID: sharedClient, RequestedBitsPerSecond: 12_000,
-					VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", "second")},
+				{
+					Email: "first", ClientID: sharedClient, RequestedBitsPerSecond: 12_000,
+					VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", credential),
+				},
+				{
+					Email: "second", ClientID: sharedClient, RequestedBitsPerSecond: 12_000,
+					VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", "second"),
+				},
 			},
 		}
 		state, err := node.buildPolicyState(snapshot)

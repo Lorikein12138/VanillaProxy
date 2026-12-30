@@ -34,8 +34,10 @@ const (
 	tagLength            = 16
 )
 
-var errSession = errors.New("bandwidth ipc: permit session unavailable")
-var errBeforeSubmit = errors.New("bandwidth ipc: session closed before submission")
+var (
+	errSession      = errors.New("bandwidth ipc: permit session unavailable")
+	errBeforeSubmit = errors.New("bandwidth ipc: session closed before submission")
+)
 
 // The client and server both contribute a fresh nonce. Direction-specific
 // keys bind every frame to this exact authenticated session.

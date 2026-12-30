@@ -16,7 +16,8 @@ import (
 
 func TestRateOnlyPolicyRetryPreservesLiveBindings(t *testing.T) {
 	node := startAutomaticDemandNode(t, 12_000)
-	snapshot := bandwidthexchange.PolicySnapshot{NodeID: nodeA, Generation: testGeneration,
+	snapshot := bandwidthexchange.PolicySnapshot{
+		NodeID: nodeA, Generation: testGeneration,
 		Accounts: []bandwidthexchange.PolicyAccount{{
 			Email: "unchanged", ClientID: sharedClient, RequestedBitsPerSecond: 8_000,
 			VLESSFingerprint: bandwidthexchange.CredentialFingerprint("vless", "original"),
