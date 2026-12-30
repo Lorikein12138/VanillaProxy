@@ -51,6 +51,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundDownThreshold": 1,
     "pageSize": 0,
     "panelOutbound": "",
+    "postgresAutoMaintenanceEnabled": null,
+    "postgresAutoMaintenanceTime": null,
     "publicIpRefreshMinutes": 0,
     "publicIpv4Override": "",
     "publicIpv6Detect": false,
@@ -104,6 +106,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "subHappPerAppMode": "",
     "subHappPingType": "",
     "subHappProviderId": "",
+    "subHappProxyPingMode": "",
     "subHappSubExpire": false,
     "subHappSubExpireButtonLink": "",
     "subHappSubInfoButtonLink": "",
@@ -150,6 +153,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonAlwaysArray": false,
     "subJsonAutoDetect": false,
     "subJsonDns": "",
+    "subJsonDomainStrategy": "",
     "subJsonEnable": false,
     "subJsonFinalMask": "",
     "subJsonMux": "",
@@ -160,7 +164,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonURI": "",
     "subJsonUserAgentRegex": "",
     "subKeyFile": "",
+    "subLeakAlertEnable": null,
+    "subLeakAlertMaxIPs": 2,
+    "subLeakAlertWindowHours": 1,
     "subListen": "",
+    "subPageEnable": null,
     "subPath": "",
     "subPort": 1,
     "subProfileMode": "",
@@ -270,6 +278,9 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundDownThreshold": 1,
     "pageSize": 0,
     "panelOutbound": "",
+    "postgresAutoMaintenanceEnabled": null,
+    "postgresAutoMaintenanceStatus": "disabled",
+    "postgresAutoMaintenanceTime": null,
     "publicIpRefreshMinutes": 0,
     "publicIpv4Override": "",
     "publicIpv6Detect": false,
@@ -323,6 +334,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "subHappPerAppMode": "",
     "subHappPingType": "",
     "subHappProviderId": "",
+    "subHappProxyPingMode": "",
     "subHappSubExpire": false,
     "subHappSubExpireButtonLink": "",
     "subHappSubInfoButtonLink": "",
@@ -369,6 +381,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonAlwaysArray": false,
     "subJsonAutoDetect": false,
     "subJsonDns": "",
+    "subJsonDomainStrategy": "",
     "subJsonEnable": false,
     "subJsonFinalMask": "",
     "subJsonMux": "",
@@ -379,7 +392,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "subJsonURI": "",
     "subJsonUserAgentRegex": "",
     "subKeyFile": "",
+    "subLeakAlertEnable": null,
+    "subLeakAlertMaxIPs": 2,
+    "subLeakAlertWindowHours": 1,
     "subListen": "",
+    "subPageEnable": null,
     "subPath": "",
     "subPort": 1,
     "subProfileMode": "",
@@ -1117,6 +1134,14 @@ export const EXAMPLES: Record<string, unknown> = {
   "HappLinkResult": {
     "encryptedLink": "happ://crypt5/example"
   },
+  "HeldInbound": {
+    "inboundId": 42,
+    "operationId": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10",
+    "remark": "Edge",
+    "role": "source",
+    "since": 1767225600000,
+    "tag": "in-443-tcp"
+  },
   "HistoryOfSeeders": {
     "id": 0,
     "seederName": ""
@@ -1210,6 +1235,13 @@ export const EXAMPLES: Record<string, unknown> = {
     "port": 0,
     "randomCount": 1,
     "remark": "",
+    "rows": [
+      {
+        "host": "cdn.example.com:443",
+        "id": 1,
+        "inboundId": 1
+      }
+    ],
     "security": "same",
     "serverDescription": "",
     "shuffleHost": false,
@@ -1225,6 +1257,11 @@ export const EXAMPLES: Record<string, unknown> = {
     ],
     "verifyPeerCertByName": "",
     "vlessRoute": ""
+  },
+  "HostRowRef": {
+    "host": "cdn.example.com:443",
+    "id": 1,
+    "inboundId": 1
   },
   "HwidSlotStatus": {
     "active": true,
@@ -1280,6 +1317,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "total": 0,
     "trafficReset": "never",
     "trafficResetDay": 1,
+    "trafficResetZone": "Europe/Berlin",
     "up": 0
   },
   "InboundBadgeClient": {
@@ -1381,6 +1419,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "masterId": 0,
     "path": ""
   },
+  "InboundSummaryFallbackDefaults": {
+    "alpn": "",
+    "name": "",
+    "path": ""
+  },
   "InboundSummaryRow": {
     "counts": {
       "active": 0,
@@ -1393,9 +1436,11 @@ export const EXAMPLES: Record<string, unknown> = {
     "enable": false,
     "excludeFromSub": false,
     "expiryTime": 0,
+    "fallbackDefaults": null,
     "fallbackParent": null,
     "id": 1,
     "lastTrafficResetTime": 0,
+    "legacyFallbackMasterId": 0,
     "listen": "",
     "network": "",
     "nextRefreshAt": 0,
@@ -1556,6 +1601,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "inboundTags": [
       ""
     ],
+    "key": "",
     "lastError": "",
     "lastHeartbeat": 1700000000,
     "latencyMs": 42,
@@ -1568,6 +1614,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundTag": "",
     "panelVersion": "v3.x.x",
     "parentGuid": "",
+    "parentKey": "",
     "pinnedCertSha256": "",
     "port": 2053,
     "remark": "",
@@ -1589,6 +1636,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "xrayVersion": "25.10.31"
   },
   "NodeClientTraffic": {
+    "counterEpoch": 1,
     "down": 2097152,
     "email": "user1",
     "enable": true,
@@ -1601,6 +1649,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "resetDay": 0,
     "resetMax": 0,
     "resetWeekday": 0,
+    "switchedAt": 1735680000000,
+    "switchedOff": false,
     "total": 10737418240,
     "up": 1048576
   },
@@ -1614,6 +1664,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "onlineCount": 20
   },
   "NodeInboundTraffic": {
+    "counterEpoch": 1,
     "down": 0,
     "id": 1,
     "up": 0
@@ -1640,10 +1691,13 @@ export const EXAMPLES: Record<string, unknown> = {
     "apiToken": null,
     "basePath": "",
     "clearApiToken": false,
-    "enable": false,
+    "enable": true,
     "id": 0,
     "inboundSyncMode": "all",
     "inboundTags": [
+      ""
+    ],
+    "knownInboundTags": [
       ""
     ],
     "name": "",
@@ -1690,6 +1744,55 @@ export const EXAMPLES: Record<string, unknown> = {
     "nodes": [
       null
     ]
+  },
+  "NodePendingDeleteItem": {
+    "bindingStage": "unbound",
+    "email": "alice@example.test",
+    "lastAttemptAt": 1700000060000,
+    "nextRetryAfterAt": 1700000360000,
+    "queuedAt": 1700000000000,
+    "reason": "receiver_identity_mismatch"
+  },
+  "NodePendingDeleteReasonCounts": {
+    "boundPeerRequired": 0,
+    "ordinary": 0,
+    "originalIdentityUnavailable": 1,
+    "other": 0,
+    "receiverIdentityMismatch": 2
+  },
+  "NodePendingDeletesPage": {
+    "hasMore": false,
+    "items": [
+      {
+        "bindingStage": "unbound",
+        "email": "alice@example.test",
+        "lastAttemptAt": 1700000060000,
+        "nextRetryAfterAt": 1700000360000,
+        "queuedAt": 1700000000000,
+        "reason": "receiver_identity_mismatch"
+      }
+    ],
+    "nextCursor": "alice@example.test",
+    "nodeId": 2,
+    "summary": null
+  },
+  "NodePendingDeletesRequest": {
+    "afterEmail": "alice@example.test",
+    "includeSummary": true,
+    "limit": 50
+  },
+  "NodePendingDeletesSummary": {
+    "countsByReason": {
+      "boundPeerRequired": 0,
+      "ordinary": 0,
+      "originalIdentityUnavailable": 1,
+      "other": 0,
+      "receiverIdentityMismatch": 2
+    },
+    "nextRetryAfterAt": 1700000300000,
+    "oldestQueuedAt": 1700000000000,
+    "quarantined": 3,
+    "totalPending": 3
   },
   "NodeSnapshotAttachment": {
     "email": "user1",
@@ -1747,6 +1850,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "activeInboundTree": {},
     "clients": [
       {
+        "counterEpoch": 1,
         "down": 2097152,
         "email": "user1",
         "enable": true,
@@ -1759,12 +1863,17 @@ export const EXAMPLES: Record<string, unknown> = {
         "resetDay": 0,
         "resetMax": 0,
         "resetWeekday": 0,
+        "switchedAt": 1735680000000,
+        "switchedOff": false,
         "total": 10737418240,
         "up": 1048576
       }
     ],
+    "configRun": "6f1c2c7e-5c0e-4d1a-9f5e-2f0f6f2b7a10/0b9a4a52-0c55-4f0a-8a0e-0f6c1c5c9d11/40",
+    "configSequence": 42,
     "inboundTraffic": [
       {
+        "counterEpoch": 1,
         "down": 0,
         "id": 1,
         "up": 0
@@ -1814,6 +1923,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "inboundTags": [
       "in-443-tcp"
     ],
+    "key": "node-guid",
     "lastError": "",
     "lastHeartbeat": 1700000000,
     "latencyMs": 42,
@@ -1827,6 +1937,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "outboundTag": "direct",
     "panelVersion": "v3.x.x",
     "parentGuid": "",
+    "parentKey": "",
     "pinnedCertSha256": "",
     "port": 2053,
     "remark": "Primary edge",
@@ -1987,6 +2098,7 @@ export const EXAMPLES: Record<string, unknown> = {
   "RemoteInboundOption": {
     "id": 7,
     "listen": "127.0.0.1",
+    "originNodeGuid": "node-guid",
     "port": 443,
     "protocol": "vless",
     "remark": "VLESS-443",
@@ -2195,5 +2307,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "preSharedKey": "",
     "privateKey": "",
     "publicKey": ""
+  },
+  "subscriptionPayload": {
+    "content": "c3Vic2NyaXB0aW9u"
   }
 };

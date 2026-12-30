@@ -3,6 +3,7 @@ package database
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -51,7 +52,16 @@ func (h InboundMoveRestoreHistory) CheckSQLite(path string) error {
 	if len(h.jobs)+len(h.participants) == 0 {
 		return nil
 	}
-	db, err := gorm.Open(sqlite.Open("file:"+filepath.ToSlash(path)+"?mode=ro"), &gorm.Config{Logger: logger.Discard})
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return errors.Join(ErrInboundMoveRestoreHistory, err)
+	}
+	sqlitePath := filepath.ToSlash(absolute)
+	if !strings.HasPrefix(sqlitePath, "/") {
+		sqlitePath = "/" + sqlitePath
+	}
+	dsn := url.URL{Scheme: "file", Path: sqlitePath, RawQuery: "mode=ro"}
+	db, err := gorm.Open(sqlite.Open(dsn.String()), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
 		return errors.Join(ErrInboundMoveRestoreHistory, err)
 	}

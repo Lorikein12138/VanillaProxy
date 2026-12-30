@@ -155,7 +155,8 @@ func readBandwidthInventoryAndProxyLinks(db *gorm.DB) ([]bandwidthruntime.Bandwi
 	}
 	var rows []bandwidthInventoryRow
 	err := db.Table("clients").
-		Select(`clients.id AS client_id, clients.email, clients.uuid, clients.auth, clients.password,
+		Select(`clients.id AS client_id, clients.email, clients.uuid, clients.auth,
+			COALESCE(NULLIF(client_inbounds.password, ''), clients.password) AS password,
 			clients.enable AS client_enabled,
 			clients.wg_public_key AS public_key, clients.wg_pre_shared_key AS pre_shared_key,
 			COALESCE(client_bandwidth.total_bits_per_second, 0) AS total_bits_per_second, client_bandwidth.node_bits_per_second,
