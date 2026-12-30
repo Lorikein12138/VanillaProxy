@@ -21,6 +21,8 @@ type Target struct {
 	Generation    string
 	ClientIDs     map[string]struct{}
 	Authorization string
+	// AuthorityStatus is an optional authenticated availability hint.
+	AuthorityStatus string
 }
 
 // Validate checks the static endpoint and expected identity.
@@ -93,6 +95,9 @@ func ExchangeWithApplied(ctx context.Context, client *http.Client, target Target
 		return nil, nil, err
 	}
 	req.Header.Set(activeCeilingHeader, "1")
+	if target.AuthorityStatus != "" {
+		req.Header.Set(authorityStatusHeader, target.AuthorityStatus)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if target.Authorization != "" {
 		req.Header.Set("Authorization", target.Authorization)

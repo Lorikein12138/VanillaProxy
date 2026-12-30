@@ -38,6 +38,9 @@ type response struct {
 
 const activeCeilingHeader = "X-Bandwidth-Active-Ceiling"
 
+// Optional, so that older nodes and roots can continue exchanging grants.
+const authorityStatusHeader = "X-Bandwidth-Authority-Status"
+
 // Demand is an authenticated node's request for an eligible client. ActiveCeiling
 // allows the root to offer a higher rate when the node is the only contender.
 type Demand struct {

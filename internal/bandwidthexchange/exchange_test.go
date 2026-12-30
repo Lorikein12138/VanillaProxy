@@ -51,6 +51,41 @@ func exchangeFixture(t *testing.T, wrappers ...func(http.Handler) http.Handler) 
 	}, snapshot
 }
 
+func TestAuthorityStatusRequiresOneAuthenticatedMatchingExchange(t *testing.T) {
+	var duplicate atomic.Bool
+	_, server, target, snap := exchangeFixture(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if duplicate.Load() {
+				r.Header.Add(authorityStatusHeader, "warmup")
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	var reports atomic.Int32
+	snap.Store(&Snapshot{Generation: target.Generation, ReportStatus: func(value string) {
+		if value == "warmup" {
+			reports.Add(1)
+		}
+	}})
+	target.AuthorityStatus = "warmup"
+	for _, mutate := range []func(*Target){
+		func(t *Target) { t.Authorization = "invalid" },
+		func(t *Target) { t.Generation = "stale" },
+		func(*Target) { duplicate.Store(true) },
+	} {
+		bad := target
+		mutate(&bad)
+		_, _ = Exchange(t.Context(), server.Client(), bad, nil)
+	}
+	if reports.Load() != 0 {
+		t.Fatal("invalid exchange changed controller health")
+	}
+	duplicate.Store(false)
+	if _, err := Exchange(t.Context(), server.Client(), target, nil); err != nil || reports.Load() != 1 {
+		t.Fatalf("authenticated status was lost: %v", err)
+	}
+}
+
 func TestNegotiatedActiveCeiling(t *testing.T) {
 	for _, supports := range []bool{false, true} {
 		t.Run(fmt.Sprintf("negotiated-%t", supports), func(t *testing.T) {

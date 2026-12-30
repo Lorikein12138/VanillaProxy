@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,7 @@ type RootTarget struct {
 	// set. On error a non-nil set permits an exchange without offering or
 	// issuing grants, while prior reservations keep their original deadlines.
 	Prepare func(context.Context, bandwidthexchange.Target) (map[string]struct{}, bool, error)
+	status  func(nodeID string) string
 }
 
 type rootPeer struct {
@@ -126,9 +128,19 @@ func (p *Poller) poll(ctx context.Context, nodeID string, accelerate bool) error
 			return policyErr
 		}
 		target.ClientIDs = clientIDs
+		if peer.config.status != nil {
+			target.AuthorityStatus = peer.config.status(nodeID)
+		}
 		if !ready || policyErr != nil {
 			_, _, exchangeErr := bandwidthexchange.ExchangeWithApplied(ctx, peer.config.Client, target, nil)
 			return errors.Join(policyErr, exchangeErr)
+		}
+	}
+	if p.authority.WarmingUp() {
+		if digest, modes, scoped := strings.Cut(target.AuthorityStatus, "."); scoped {
+			target.AuthorityStatus = digest + "." + strings.ReplaceAll(modes, "N", "L")
+		} else {
+			target.AuthorityStatus = warmupStatus
 		}
 	}
 	previous := make(map[string]string, len(peer.grants))

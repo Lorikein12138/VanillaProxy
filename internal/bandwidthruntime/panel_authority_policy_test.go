@@ -271,18 +271,55 @@ func TestAutomaticAuthorityAliasAndNodeOnlyPolicy(t *testing.T) {
 	attachment.Unsupported = true
 	current.Attachments[secondBandwidthKey] = attachment
 	plan, err = auto.enrollment(current)
-	if err != nil || plan.available || len(plan.peers) != 0 {
-		t.Fatalf("unsupported attachment silently split a positive shared total: %+v, %v", plan, err)
+	if err != nil || plan.available || len(plan.peers) != 1 || plan.peers[nodeA].account.RequestedBitsPerSecond != 100*mbps {
+		t.Fatalf("unsupported attachment affected a healthy peer's cap: %+v, %v", plan, err)
 	}
 	current.Attachments[secondBandwidthKey] = BandwidthAttachment{}
 	plan, err = auto.enrollment(current)
-	if err != nil || plan.available || len(plan.peers) != 0 {
-		t.Fatalf("missing protocol credential silently split a positive shared total: %+v, %v", plan, err)
+	if err != nil || plan.available || len(plan.peers) != 1 || plan.peers[nodeA].account.RequestedBitsPerSecond != 100*mbps {
+		t.Fatalf("missing credential affected a healthy peer's cap: %+v, %v", plan, err)
 	}
 	current.Policy = ClientBandwidthPolicy{}
 	plan, err = auto.enrollment(current)
 	if _, attached := plan.peers[nodeB]; err != nil || plan.available || len(plan.peers) != 1 || attached {
 		t.Fatalf("missing protocol credential did not isolate the affected peer: %+v, %v", plan, err)
+	}
+}
+
+func TestIndependentCapDoesNotDependOnUnmeteredPeerWithoutHistory(t *testing.T) {
+	cfg := automaticTestPanel("https://example.test")
+	auto, err := startAutomaticAuthority(cfg, &testBandwidthInventory{}, &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := capacityTestAccount(7, 0)
+	row.Policy.NodeBitsPerSecond = map[string]int64{firstBandwidthKey: 500}
+	row.Attachments[secondBandwidthKey] = row.Attachments[firstBandwidthKey]
+	plan, err := auto.enrollment(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := plan.peers[nodeA]
+	auto.ack[nodeA] = acknowledgedBandwidthPolicy{
+		current: true, accounts: map[int]enrolledAccount{7: account},
+		clientIDs: map[string]struct{}{account.account.ClientID: {}},
+	}
+	if !auto.confirmed(7, plan, false) {
+		t.Fatal("unmetered peer without previous enrollment blocked a node cap")
+	}
+	auto.beginPublish(nodeB, map[int]enrolledAccount{7: plan.peers[nodeB]})
+	auto.unconfirmed(nodeB, errors.New("unreachable"))
+	if !auto.confirmed(7, plan, false) {
+		t.Fatal("first failed publication to an unmetered peer blocked an independent node cap")
+	}
+	auto.beginPublish(nodeB, nil)
+	auto.beginPublish(nodeB, map[int]enrolledAccount{7: plan.peers[nodeB]})
+	if auto.confirmed(7, plan, false) {
+		t.Fatal("rollback after an unconfirmed deletion reused the first-publication exception")
+	}
+	auto.ack[nodeB] = acknowledgedBandwidthPolicy{uncertainEmails: map[string]struct{}{row.Email: {}}}
+	if auto.confirmed(7, plan, false) {
+		t.Fatal("uncertain prior enrollment was ignored")
 	}
 }
 
@@ -325,6 +362,58 @@ func TestAutomaticAuthorityRequiresEveryPeerToConfirmExactGenericBindings(t *tes
 	plan, err = auto.enrollment(row)
 	if err != nil || auto.confirmed(id, plan, false) {
 		t.Fatal("a removed credential was still considered confirmed across peers")
+	}
+}
+
+func TestIndependentNodeCapDoesNotWaitForUnrelatedPeer(t *testing.T) {
+	const id = 25
+	const email = "single-node@example.test"
+	cfg := automaticTestPanel("https://example.test")
+	auto, err := startAutomaticAuthority(cfg, &testBandwidthInventory{}, &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := BandwidthAccount{
+		ID: id, Email: email,
+		Policy: ClientBandwidthPolicy{NodeBitsPerSecond: map[string]int64{firstBandwidthKey: 500, secondBandwidthKey: 300}},
+		Attachments: map[string]BandwidthAttachment{
+			firstBandwidthKey: testBandwidthAttachment("vless", bandwidthexchange.CredentialFingerprint("vless", "first")),
+		},
+	}
+	panel := &PanelRuntime{automaticPolicy: auto}
+	for _, tc := range []struct {
+		name   string
+		total  int64
+		prior  acknowledgedBandwidthPolicy
+		active bool
+	}{
+		{name: "unrelated peer has not acknowledged", active: true},
+		{name: "prior enrollment must be revoked", prior: acknowledgedBandwidthPolicy{uncertainEmails: map[string]struct{}{email: {}}}},
+		{name: "shared total still requires all confirmations", total: 800},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row.Policy.TotalBitsPerSecond = tc.total
+			plan, err := auto.enrollment(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			account := plan.peers[nodeA]
+			canonical := account.account.ClientID
+			auto.desired = map[int]automaticEnrollment{id: plan}
+			auto.ack[nodeA] = acknowledgedBandwidthPolicy{
+				current: true, accounts: map[int]enrolledAccount{id: account},
+				canonicalIDs: map[string]int{canonical: id}, clientIDs: map[string]struct{}{canonical: {}},
+				readyEmails: map[string]struct{}{email: {}},
+			}
+			auto.ack[nodeB] = tc.prior
+			limits, eligible := auto.resolveLimits(t.Context(), nodeA, cfg.peerGenerations[nodeA], canonical)
+			if eligible != tc.active || (eligible && limits.NodeBitsPerSecond != 500) {
+				t.Errorf("lease eligibility = %v with limits %+v, want active=%v at 500 bps", eligible, limits, tc.active)
+			}
+			if available, pending := panel.ClientBandwidthPolicyStatus(row); available != tc.active || pending == tc.active {
+				t.Errorf("status = available %v, pending %v, want active=%v", available, pending, tc.active)
+			}
+		})
 	}
 }
 

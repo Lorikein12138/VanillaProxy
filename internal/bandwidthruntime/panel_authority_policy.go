@@ -69,9 +69,13 @@ type enrolledAccount struct {
 
 func (e enrolledAccount) equal(other enrolledAccount) bool {
 	return e.limits == other.limits &&
-		e.account.Email == other.account.Email &&
-		e.account.ClientID == other.account.ClientID &&
 		e.account.RequestedBitsPerSecond == other.account.RequestedBitsPerSecond &&
+		e.sameIdentity(other)
+}
+
+func (e enrolledAccount) sameIdentity(other enrolledAccount) bool {
+	return e.account.Email == other.account.Email &&
+		e.account.ClientID == other.account.ClientID &&
 		slices.Equal(normalizedPolicyBindings(e.account.EffectiveBindings()), normalizedPolicyBindings(other.account.EffectiveBindings()))
 }
 
@@ -87,12 +91,14 @@ func normalizedPolicyBindings(bindings []bandwidthexchange.PolicyBinding) []band
 }
 
 type automaticEnrollment struct {
-	email     string
-	peers     map[string]enrolledAccount
-	available bool
+	email           string
+	peers           map[string]enrolledAccount
+	available       bool
+	independentCaps bool
 }
 
 type acknowledgedBandwidthPolicy struct {
+	digest          string
 	accounts        map[int]enrolledAccount
 	emailIDs        map[string]int
 	readyEmails     map[string]struct{}
@@ -100,6 +106,8 @@ type acknowledgedBandwidthPolicy struct {
 	canonicalIDs    map[string]int
 	uncertain       map[int]struct{}
 	uncertainEmails map[string]struct{}
+	firstUnmetered  map[int]enrolledAccount
+	failed          bool
 	current         bool
 	degraded        bool
 	appliedAt       time.Time
@@ -198,14 +206,14 @@ func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollme
 	}
 	for key, attach := range row.Attachments {
 		peerID := a.cfg.panelPeers[key]
-		if !a.manages(peerID) || (total > 0 && !plan.available) || len(attach.Bindings) == 0 {
+		if !a.manages(peerID) || len(attach.Bindings) == 0 {
 			continue
 		}
 		rate := row.Policy.NodeBitsPerSecond[key]
 		if rate < 0 || rate > MaxPanelBitsPerSecond {
 			return plan, errors.New("invalid committed bandwidth node limit")
 		}
-		if rate > 0 && attach.Unsupported {
+		if (total > 0 || rate > 0) && attach.Unsupported {
 			continue
 		}
 		account := enrolledAccount{account: attach.policyAccount(row.Email)}
@@ -224,6 +232,7 @@ func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollme
 			account.account.RequestedBitsPerSecond = grantTotal
 			if rate > 0 {
 				account.account.RequestedBitsPerSecond = rate
+				plan.independentCaps = total == 0
 			}
 		}
 		plan.peers[peerID] = account
@@ -384,6 +393,7 @@ func (a *automaticAuthority) publish(ctx context.Context, target bandwidthexchan
 	}
 	a.mu.Lock()
 	a.ack[target.NodeID] = acknowledgedBandwidthPolicy{
+		digest:   ack.Digest,
 		accounts: accounts, emailIDs: candidate.emailIDs, readyEmails: ready,
 		clientIDs: candidate.clientIDs, canonicalIDs: candidate.canonicalIDs, current: true, degraded: degraded, appliedAt: time.Now(),
 	}
@@ -421,8 +431,23 @@ func (a *automaticAuthority) beginPublish(nodeID string, accounts map[int]enroll
 		previous.uncertain = make(map[int]struct{})
 		previous.uncertainEmails = make(map[string]struct{})
 	}
+	// A single uninterrupted first publication may be retried. Removal,
+	// reassignment or rollback must not inherit this exception.
+	for id, first := range previous.firstUnmetered {
+		if !first.equal(accounts[id]) {
+			delete(previous.firstUnmetered, id)
+		}
+	}
 	for id, account := range accounts {
 		if !previous.accounts[id].equal(account) {
+			_, priorID := previous.uncertain[id]
+			_, priorEmail := previous.uncertainEmails[account.account.Email]
+			if previous.clientIDs == nil && account.account.ClientID == "" && !priorID && !priorEmail {
+				if previous.firstUnmetered == nil {
+					previous.firstUnmetered = make(map[int]enrolledAccount)
+				}
+				previous.firstUnmetered[id] = account
+			}
 			previous.uncertain[id] = struct{}{}
 			previous.uncertainEmails[account.account.Email] = struct{}{}
 		}
@@ -441,6 +466,7 @@ func (a *automaticAuthority) unconfirmed(nodeID string, err error) (map[string]s
 	defer a.mu.Unlock()
 	previous := a.ack[nodeID]
 	previous.current = false
+	previous.failed = true
 	a.ack[nodeID] = previous
 	return previous.clientIDs, false, err
 }
@@ -473,21 +499,30 @@ func (a *automaticAuthority) post(ctx context.Context, target bandwidthexchange.
 }
 
 // confirmed checks all related automatic peers, including any prior member
-// whose last acknowledged policy still contains the account. Wait for an
-// initial acknowledgement from every peer, since a prior authority process
-// could have enrolled the account there before the membership changed.
+// whose last acknowledged policy still contains the account. A shared total
+// waits for every peer before issuing grants because an earlier authority may
+// have enrolled the account there. Independent caps can proceed when an
+// uncapped or unattached peer has no evidence of prior enrollment.
 // The caller holds a.mu for reading.
 func (a *automaticAuthority) confirmed(id int, plan automaticEnrollment, requireLiveReady bool) bool {
 	for nodeID := range a.endpoints {
 		ack := a.ack[nodeID]
-		if ack.clientIDs == nil {
-			return false
-		}
 		wanted, attached := plan.peers[nodeID]
 		applied, enrolled := ack.accounts[id]
 		_, uncertain := ack.uncertain[id]
 		_, uncertainEmail := ack.uncertainEmails[plan.email]
-		if otherID, present := ack.emailIDs[plan.email]; uncertain || uncertainEmail || (present && otherID != id) {
+		otherID, present := ack.emailIDs[plan.email]
+		if ack.clientIDs == nil && plan.independentCaps && attached && wanted.account.ClientID == "" &&
+			!present && !enrolled && ack.firstUnmetered[id].equal(wanted) {
+			continue
+		}
+		if uncertain || uncertainEmail || (present && (!attached || otherID != id)) {
+			return false
+		}
+		if ack.clientIDs == nil {
+			if plan.independentCaps && wanted.account.ClientID == "" && !present && !enrolled {
+				continue
+			}
 			return false
 		}
 		if attached != enrolled || !applied.equal(wanted) {

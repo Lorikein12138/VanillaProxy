@@ -41,6 +41,7 @@ type clientDemand struct {
 	pending               int
 	pendingBytes          int64
 	waiters               map[context.Context]context.CancelFunc
+	fallback              *localFallback
 
 	lastAdmitted time.Time
 	window       time.Time
@@ -56,7 +57,7 @@ type clientDemand struct {
 }
 
 func (d *clientDemand) clearHistory() {
-	*d = clientDemand{pending: d.pending, pendingBytes: d.pendingBytes, waiters: d.waiters}
+	*d = clientDemand{pending: d.pending, pendingBytes: d.pendingBytes, waiters: d.waiters, fallback: d.fallback}
 }
 
 func (d *clientDemand) advance(now time.Time) {

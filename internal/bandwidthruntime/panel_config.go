@@ -285,7 +285,7 @@ func StartPanelRuntimeWithPolicy(cfg *PanelConfig, reader BandwidthInventoryRead
 		panel.automaticPolicy = automatic
 		targets := make([]RootTarget, 0, len(cfg.targets))
 		for _, target := range cfg.targets {
-			targets = append(targets, RootTarget{Target: target, Client: client, Prepare: automatic.prepare})
+			targets = append(targets, RootTarget{Target: target, Client: client, Prepare: automatic.prepare, status: automatic.exchangeStatus})
 		}
 		poller, err = NewPoller(bandwidthlease.NewAuthority(nil), targets, automatic.resolveLimits)
 		if err != nil {

@@ -176,18 +176,43 @@ func (n *Node) Applied(grant Grant) bool {
 
 // Current reports the rate authorized at this instant.
 func (n *Node) Current(clientID string) (Grant, bool) {
+	grant, _ := n.Decision(clientID)
+	if grant.BitsPerSecond <= 0 {
+		return Grant{}, false
+	}
+	return grant, true
+}
+
+// Reduce invalidates outstanding positive credit and renewal challenges
+// without lifting an explicit stop for the same authenticated identity.
+func (n *Node) Reduce(clientID string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if prior := n.clients[clientID]; prior != nil {
+		prior.pending = Challenge{}
+		prior.pendingDeadline = time.Time{}
+		if prior.active.BitsPerSecond > 0 {
+			prior.clearEpoch()
+			delete(n.clients, clientID)
+		}
+	}
+}
+
+// Decision includes explicit zero grants. A zero remaining lifetime means
+// there is no live decision, even if a renewal challenge is pending.
+func (n *Node) Decision(clientID string) (Grant, time.Duration) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
 	now, err := n.observeTime()
 	if err != nil {
-		return Grant{}, false
+		return Grant{}, 0
 	}
 	client := n.liveState(clientID, now)
-	if client == nil || client.epoch == nil {
-		return Grant{}, false
+	if client == nil || client.active.Challenge.Sequence == 0 {
+		return Grant{}, 0
 	}
-	return client.active, true
+	return client.active, client.activeDeadline.Sub(now)
 }
 
 // Revoke cancels the local epoch and any pending challenge for a client.

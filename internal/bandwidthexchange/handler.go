@@ -32,6 +32,9 @@ type Snapshot struct {
 	Clients    []ClientDemand
 	// ActiveCeilings describes locally eligible rates for clients with recent work.
 	ActiveCeilings map[string]int64
+	// ReportStatus is called only after a successful authenticated
+	// exchange with a matching generation, while the snapshot is current.
+	ReportStatus func(string)
 }
 
 // WithSnapshot calls use exactly once, synchronously, with current config for
@@ -133,6 +136,9 @@ func (h *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			snapshot.ActiveCeilings = nil
 		}
 		result, err := h.process(snapshot, authorityID, incoming)
+		if values := r.Header.Values(authorityStatusHeader); err == nil && snapshot.ReportStatus != nil && len(values) == 1 {
+			snapshot.ReportStatus(values[0])
+		}
 		outgoing = result
 		return err
 	})
