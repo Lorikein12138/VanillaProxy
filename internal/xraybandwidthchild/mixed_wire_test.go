@@ -28,17 +28,44 @@ func TestGeneratedHTTPBandwidthOverLoopback(t *testing.T) {
 	testGeneratedProxyBandwidthOverLoopback(t, "http", []string{"http"})
 }
 
+const (
+	wireUnlimitedUser = "unlimited-user"
+	wireLimitedUser   = "limited-user"
+	wireDeniedUser    = "denied-user"
+	wirePassword      = "wire-test-password"
+)
+
 func testGeneratedProxyBandwidthOverLoopback(t *testing.T, protocol string, schemes []string) {
 	t.Helper()
+	for _, scheme := range schemes {
+		t.Run(scheme, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, user, pass string
+				wantTarget       bool
+				wantPermit       bool
+			}{
+				{name: "unlimited", user: wireUnlimitedUser, pass: wirePassword, wantTarget: true},
+				{name: "limited", user: wireLimitedUser, pass: wirePassword, wantTarget: true, wantPermit: true},
+				{name: "no permit", user: wireDeniedUser, pass: wirePassword, wantPermit: true},
+				{name: "no credentials"},
+				{name: "wrong password", user: wireUnlimitedUser, pass: "invalid"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					// A preceding connection can still flush metered data after its HTTP request finishes.
+					testGeneratedProxyBandwidthCase(t, protocol, scheme, tc.user, tc.pass, tc.wantTarget, tc.wantPermit)
+				})
+			}
+		})
+	}
+}
+
+func testGeneratedProxyBandwidthCase(t *testing.T, protocol, scheme, user, pass string, wantTarget, wantPermit bool) {
+	t.Helper()
 	const (
-		tag       = "generated-proxy"
-		unlimited = "unlimited-user"
-		limited   = "limited-user"
-		denied    = "denied-user"
-		deniedID  = "denied-client"
-		password  = "wire-test-password"
-		upload    = "test upload"
-		download  = "test download"
+		tag      = "generated-proxy"
+		deniedID = "denied-client"
+		upload   = "test upload"
+		download = "test download"
 	)
 	var targetRequests atomic.Int64
 	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,12 +87,12 @@ func testGeneratedProxyBandwidthOverLoopback(t *testing.T, protocol string, sche
 			"auth":"password","accounts":[{"user":%q,"pass":%q},{"user":%q,"pass":%q},{"user":%q,"pass":%q}]
 		}}],
 		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}]
-	}`, tag, addr.Port, protocol, unlimited, password, limited, password, denied, password)))
+	}`, tag, addr.Port, protocol, wireUnlimitedUser, wirePassword, wireLimitedUser, wirePassword, wireDeniedUser, wirePassword)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	bound, tags, err := bindClients(config, map[string]map[string]string{tag: {
-		unlimited: launch.UnmeteredXrayAccountID, limited: clientID, denied: deniedID,
+		wireUnlimitedUser: launch.UnmeteredXrayAccountID, wireLimitedUser: clientID, wireDeniedUser: deniedID,
 	}}, map[string]bool{tag: true})
 	if err != nil {
 		t.Fatal(err)
@@ -95,72 +122,51 @@ func testGeneratedProxyBandwidthOverLoopback(t *testing.T, protocol string, sche
 		t.Fatal(err)
 	}
 
-	for _, scheme := range schemes {
-		t.Run(scheme, func(t *testing.T) {
-			for _, tc := range []struct {
-				name, user, pass string
-				wantTarget       bool
-				permit           *atomic.Int64
-			}{
-				{name: "unlimited", user: unlimited, pass: password, wantTarget: true},
-				{name: "limited", user: limited, pass: password, wantTarget: true, permit: &allowedBytes},
-				{name: "no permit", user: denied, pass: password, permit: &deniedBytes},
-				{name: "no credentials"},
-				{name: "wrong password", user: unlimited, pass: "invalid"},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					var permitBytes int64
-					if tc.permit != nil {
-						permitBytes = tc.permit.Load()
-					}
-					totalPermitBytes := allowedBytes.Load() + deniedBytes.Load()
-					requests := targetRequests.Load()
-					unexpected := unexpectedCalls.Load()
-					proxyURL := &url.URL{Scheme: scheme, Host: addr.String()}
-					if tc.user != "" {
-						proxyURL.User = url.UserPassword(tc.user, tc.pass)
-					}
-					transport := &http.Transport{
-						Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true,
-						TLSClientConfig: target.Client().Transport.(*http.Transport).TLSClientConfig.Clone(),
-					}
-					defer transport.CloseIdleConnections()
-					ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-					defer cancel()
-					req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.URL, strings.NewReader(upload))
-					if err != nil {
-						t.Fatal(err)
-					}
-					response, err := (&http.Client{Transport: transport}).Do(req)
-					if response != nil {
-						defer response.Body.Close()
-					}
-					if tc.wantTarget {
-						if err != nil {
-							t.Fatalf("HTTPS through generated proxy failed: %v (unexpected permit calls: %d)", err, unexpectedCalls.Load()-unexpected)
-						}
-						body, err := io.ReadAll(response.Body)
-						if err != nil || response.StatusCode != http.StatusOK || string(body) != download {
-							t.Fatalf("HTTPS status = %d, body = %q, error = %v", response.StatusCode, body, err)
-						}
-						requests++
-					} else if err == nil || ctx.Err() != nil {
-						t.Fatalf("expected prompt rejection, request error = %v, context error = %v", err, ctx.Err())
-					}
-					if got := targetRequests.Load(); got != requests {
-						t.Fatalf("HTTPS target requests = %d, want %d", got, requests)
-					}
-					if tc.permit != nil && tc.permit.Load() <= permitBytes {
-						t.Fatal("managed proxy did not request a bandwidth permit")
-					}
-					if tc.permit == nil && allowedBytes.Load()+deniedBytes.Load() != totalPermitBytes {
-						t.Fatal("proxy unexpectedly requested a bandwidth permit")
-					}
-					if got := unexpectedCalls.Load() - unexpected; got != 0 {
-						t.Fatalf("unexpected bandwidth permit calls = %d", got)
-					}
-				})
-			}
-		})
+	proxyURL := &url.URL{Scheme: scheme, Host: addr.String()}
+	if user != "" {
+		proxyURL.User = url.UserPassword(user, pass)
+	}
+	transport := &http.Transport{
+		Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true,
+		TLSClientConfig: target.Client().Transport.(*http.Transport).TLSClientConfig.Clone(),
+	}
+	defer transport.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.URL, strings.NewReader(upload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := (&http.Client{Transport: transport}).Do(req)
+	if response != nil {
+		defer response.Body.Close()
+	}
+	var requests int64
+	if wantTarget {
+		if err != nil {
+			t.Fatalf("HTTPS through generated proxy failed: %v (unexpected permit calls: %d)", err, unexpectedCalls.Load())
+		}
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusOK || string(body) != download {
+			t.Fatalf("HTTPS status = %d, body = %q, error = %v", response.StatusCode, body, err)
+		}
+		requests = 1
+	} else if err == nil || ctx.Err() != nil {
+		t.Fatalf("expected prompt rejection, request error = %v, context error = %v", err, ctx.Err())
+	}
+	if got := targetRequests.Load(); got != requests {
+		t.Fatalf("HTTPS target requests = %d, want %d", got, requests)
+	}
+	allowed, denied := allowedBytes.Load(), deniedBytes.Load()
+	switch {
+	case !wantPermit && (allowed != 0 || denied != 0):
+		t.Fatal("proxy unexpectedly requested a bandwidth permit")
+	case user == wireLimitedUser && (allowed == 0 || denied != 0):
+		t.Fatal("limited proxy did not request permits only for the expected account")
+	case user == wireDeniedUser && (denied == 0 || allowed != 0):
+		t.Fatal("denied proxy did not request permits only for the expected account")
+	}
+	if got := unexpectedCalls.Load(); got != 0 {
+		t.Fatalf("unexpected bandwidth permit calls = %d", got)
 	}
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -11,13 +12,28 @@ import (
 func TestBandwidthProxyBindingsStayOnTheirLocalPanel(t *testing.T) {
 	setupConflictDB(t)
 	const settings = `{"users":[{"user":"ignored","pass":"unused","bandwidthClientId":21}],"accounts":[{"user":"proxy-user","pass":"secret","bandwidthClientId":11}]}`
+	assertLocalBinding := func(raw string) {
+		t.Helper()
+		var stored struct {
+			Accounts []struct {
+				User              string `json:"user"`
+				BandwidthClientID int    `json:"bandwidthClientId"`
+			} `json:"accounts"`
+			Users json.RawMessage `json:"users"`
+		}
+		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+			t.Fatal(err)
+		}
+		if len(stored.Accounts) != 1 || stored.Accounts[0].User != "proxy-user" ||
+			stored.Accounts[0].BandwidthClientID != 11 || len(stored.Users) != 0 {
+			t.Fatal("canonical account settings did not retain the explicit local bandwidth assignment")
+		}
+	}
 	local := model.Inbound{Port: 4061, Protocol: model.HTTP, Settings: settings}
 	if _, _, err := (&InboundService{}).AddInbound(&local); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(local.Settings, `"bandwidthClientId":11`) {
-		t.Fatal("an explicit local assignment was stripped")
-	}
+	assertLocalBinding(local.Settings)
 	foreign := model.Inbound{Port: 4062, Protocol: model.HTTP, Settings: settings}
 	push := &InboundService{FromNodeSync: true}
 	if _, _, err := push.AddInbound(&foreign); err == nil || !strings.Contains(err.Error(), "cannot be pushed to a node") {
@@ -28,9 +44,11 @@ func TestBandwidthProxyBindingsStayOnTheirLocalPanel(t *testing.T) {
 	if _, _, err := push.UpdateInbound(&update); err == nil || !strings.Contains(err.Error(), "must be edited on their local panel") {
 		t.Fatalf("node update overwrote an explicit local binding: %v", err)
 	}
-	if updated, _, err := (&InboundService{}).UpdateInbound(&local); err != nil || !strings.Contains(updated.Settings, "bandwidthClientId") {
-		t.Fatalf("local edit lost the current assignment: %v", err)
+	updated, _, err := (&InboundService{}).UpdateInbound(&local)
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertLocalBinding(updated.Settings)
 }
 
 // A node-managed inbound arrives by adoption, so its protocol can be one the

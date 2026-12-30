@@ -114,7 +114,7 @@ func TestClientBandwidthPruneRetiredNode(t *testing.T) {
 	if err := db.Create(&alias).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := nodes.UpdateHeartbeat(alias.Id, HeartbeatPatch{Guid: guid, Status: "online"}); err != nil {
+	if err := applyBandwidthTestHeartbeat(t, nodes, alias.Id, HeartbeatPatch{Guid: guid, Status: "online"}); err != nil {
 		t.Fatal(err)
 	}
 	assertFailed(request, "still in the panel database")
@@ -207,13 +207,26 @@ func TestClientBandwidthPruneRetiredNode(t *testing.T) {
 	}
 }
 
+func applyBandwidthTestHeartbeat(t *testing.T, nodes *NodeService, id int, patch HeartbeatPatch) error {
+	t.Helper()
+	node, err := nodes.GetById(id)
+	if err != nil {
+		return err
+	}
+	updated, err := nodes.UpdateHeartbeatForManualProbe(t.Context(), node, patch)
+	if err == nil && !updated {
+		return ErrStaleNodeHeartbeat
+	}
+	return err
+}
+
 func createBandwidthIdentityTestNode(t *testing.T, nodes *NodeService, id int, name, guid string) model.Node {
 	t.Helper()
 	node := model.Node{Id: id, Name: name, Address: "bandwidth.test", Port: 2053}
 	if err := nodes.Create(&node); err != nil {
 		t.Fatal(err)
 	}
-	if err := nodes.UpdateHeartbeat(id, HeartbeatPatch{Guid: guid, Status: "offline"}); err != nil {
+	if err := applyBandwidthTestHeartbeat(t, nodes, id, HeartbeatPatch{Guid: guid, Status: "offline"}); err != nil {
 		t.Fatal(err)
 	}
 	return node
@@ -237,7 +250,7 @@ func TestClientBandwidthPruneRejectsReplacedNodeIdentity(t *testing.T) {
 	// Routine and empty reports preserve the first identity. A later report of
 	// the old GUID cannot restore continuity after the address served a replacement.
 	for _, guid := range []string{"", oldGUID} {
-		if err := nodes.UpdateHeartbeat(id, HeartbeatPatch{Guid: guid, Status: "offline"}); err != nil {
+		if err := applyBandwidthTestHeartbeat(t, nodes, id, HeartbeatPatch{Guid: guid, Status: "offline"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -254,7 +267,7 @@ func TestClientBandwidthPruneRejectsReplacedNodeIdentity(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	failedRotation := nodes.UpdateHeartbeat(id, HeartbeatPatch{Guid: newGUID, Status: "offline"})
+	failedRotation := applyBandwidthTestHeartbeat(t, nodes, id, HeartbeatPatch{Guid: newGUID, Status: "offline"})
 	if err := db.Callback().Update().Remove(callback); err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +276,7 @@ func TestClientBandwidthPruneRejectsReplacedNodeIdentity(t *testing.T) {
 		t.Fatalf("failed history update changed the node: GUID %q, heartbeat error %v, read error %v", actualNode.Guid, failedRotation, err)
 	}
 	for _, guid := range []string{newGUID, oldGUID, newGUID} {
-		if err := nodes.UpdateHeartbeat(id, HeartbeatPatch{Guid: guid, Status: "offline"}); err != nil {
+		if err := applyBandwidthTestHeartbeat(t, nodes, id, HeartbeatPatch{Guid: guid, Status: "offline"}); err != nil {
 			t.Fatal(err)
 		}
 	}

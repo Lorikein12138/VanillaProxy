@@ -287,7 +287,8 @@ func overlayNodeSnapshotCredentials(db *gorm.DB, inbounds []*model.Inbound) erro
 			UUID, Auth, Password string
 		}
 		err := db.Table("clients").
-			Select("client_inbounds.inbound_id, clients.email, clients.uuid, clients.auth, clients.password").
+			Select(`client_inbounds.inbound_id, clients.email, clients.uuid, clients.auth,
+				COALESCE(NULLIF(client_inbounds.password, ''), clients.password) AS password`).
 			Joins("JOIN client_inbounds ON client_inbounds.client_id = clients.id").
 			Where("client_inbounds.inbound_id IN ?", batch).Scan(&clients).Error
 		if err != nil {

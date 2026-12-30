@@ -915,6 +915,7 @@ func TestBandwidthInventoryUsesEffectiveCredentialsOfEachEnabledInbound(t *testi
 	const id = "11111111-2222-3333-4444-555555555555"
 	const tuicID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	const email = "effective@example.test"
+	const inboundPassword = "inbound-only password"
 	client := model.ClientRecord{Email: email, UUID: id, Password: "record password", PublicKey: strings.Repeat("11", 32)}
 	other := model.ClientRecord{Email: "other@example.test", UUID: id, Password: "other password", PublicKey: strings.Repeat("99", 32)}
 	for _, record := range []*model.ClientRecord{&client, &other} {
@@ -933,6 +934,7 @@ func TestBandwidthInventoryUsesEffectiveCredentialsOfEachEnabledInbound(t *testi
 	}{
 		{model.VMESS, `{}`, id, false},
 		{model.Trojan, `{}`, client.Password, false},
+		{model.Trojan, settings(`{"clients":[{"email":%q,"password":%q}]}`, email, client.Password), inboundPassword, false},
 		{model.MASQUE, `{}`, client.Password, false},
 		{model.Shadowsocks, `{"method":"aes-128-gcm"}`, bandwidthexchange.CredentialParts("aes-128-gcm", client.Password), false},
 		{model.WireGuard, settings(`{"clients":[{"email":%q,"publicKey":%q,"preSharedKey":%q}]}`, strings.ToUpper(email), keyA, psk), bandwidthexchange.CredentialParts(keyA, psk), false},
@@ -951,8 +953,21 @@ func TestBandwidthInventoryUsesEffectiveCredentialsOfEachEnabledInbound(t *testi
 		if err := db.Create(&inbound).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Create(&model.ClientInbound{ClientId: client.Id, InboundId: inbound.Id}).Error; err != nil {
+		link := model.ClientInbound{ClientId: client.Id, InboundId: inbound.Id}
+		if binding.protocol == model.Trojan && binding.credential == inboundPassword {
+			link.Password = inboundPassword
+		}
+		if err := db.Create(&link).Error; err != nil {
 			t.Fatal(err)
+		}
+		if link.Password != "" {
+			if err := overlayNodeSnapshotCredentials(db, []*model.Inbound{&inbound}); err != nil {
+				t.Fatal(err)
+			}
+			clients, err := ParseInboundSettingsClients(inbound.Settings)
+			if err != nil || len(clients) != 1 || clients[0].Password != inboundPassword {
+				t.Fatalf("snapshot did not use the inbound password: %v", err)
+			}
 		}
 		if binding.protocol == model.Shadowsocks {
 			if err := db.Create(&model.ClientInbound{ClientId: other.Id, InboundId: inbound.Id}).Error; err != nil {
