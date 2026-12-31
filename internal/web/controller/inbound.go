@@ -234,11 +234,16 @@ func (a *InboundController) reconcileInboundRemark(c *gin.Context) {
 	jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), err)
 }
 
+// Private snapshot fields require a node-sync token or an explicit admin push.
+func isNodeSnapshotRequest(c *gin.Context) bool {
+	scope := c.GetString("api_token_scope")
+	return model.IsNodeSyncApiScope(scope) || scope == model.ApiScopeAdmin && c.GetHeader(wirecodec.MasterPushHeader) == "1"
+}
+
 // getInbounds retrieves the list of inbounds for the logged-in user.
 func (a *InboundController) getInbounds(c *gin.Context) {
 	user := session.GetLoginUser(c)
-	scope := c.GetString("api_token_scope")
-	nodeSnapshot := model.IsNodeSyncApiScope(scope) || scope == model.ApiScopeAdmin && c.GetHeader(wirecodec.MasterPushHeader) == "1"
+	nodeSnapshot := isNodeSnapshotRequest(c)
 	var inbounds []*model.Inbound
 	var err error
 	if nodeSnapshot && c.Query(wirecodec.EffectiveNativeAuthQuery) == "1" {
@@ -873,9 +878,8 @@ func (a *InboundController) getTrafficSnapshot(c *gin.Context) {
 		c.Header(snapshotdiag.Header, traceparent)
 	}
 	user := session.GetLoginUser(c)
-	scope := c.GetString("api_token_scope")
 	includeProxyBindings := c.Query(wirecodec.BandwidthProxyBindingsQuery) == "1" &&
-		(model.IsNodeSyncApiScope(scope) || scope == model.ApiScopeAdmin && c.GetHeader(wirecodec.MasterPushHeader) == "1")
+		isNodeSnapshotRequest(c)
 	if includeProxyBindings {
 		c.Header("Cache-Control", "no-store")
 	}

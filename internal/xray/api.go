@@ -480,12 +480,7 @@ func InboundAddMayHaveApplied(err error) bool {
 // BuildInboundConfig decodes and builds a single Xray inbound without starting a listener.
 func BuildInboundConfig(inbound []byte) (*core.InboundHandlerConfig, error) {
 	ensureXrayAssetLocation()
-	var detour conf.InboundDetourConfig
-	if err := json.Unmarshal(inbound, &detour); err != nil {
-		return nil, err
-	}
-	localizeNoiseScripts(detour.StreamSetting)
-	return detour.Build()
+	return buildInbound(inbound, false)
 }
 
 // DelInbound removes an inbound configuration from the Xray core by tag.
@@ -513,11 +508,7 @@ func (x *XrayAPI) DelInboundContext(ctx context.Context, tag string) error {
 func ValidateOutboundConfig(outbound []byte) (err error) {
 	ensureXrayAssetLocation()
 	// The loader panics on some third-party values (a short vless encryption, a bad spiderX).
-	defer func() {
-		if r := recover(); r != nil {
-			err = common.NewErrorf("xray-core config loader panicked: %v", r)
-		}
-	}()
+	defer recoverLoaderPanic(&err)
 
 	detour := new(conf.OutboundDetourConfig)
 	if err := json.Unmarshal(outbound, detour); err != nil {
@@ -545,26 +536,35 @@ func ValidateOutboundConfig(outbound []byte) (err error) {
 // ValidateInboundConfig is ValidateOutboundConfig for an inbound JSON object. Files are not judged; hosted
 // tells whether this host is the one running the inbound.
 func ValidateInboundConfig(inbound []byte, hosted bool) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = common.NewErrorf("xray-core config loader panicked: %v", r)
-		}
-	}()
-
+	defer recoverLoaderPanic(&err)
 	checked, err := inboundCheckInput(inbound, hosted)
 	if err != nil {
 		return err
 	}
-	detour := new(conf.InboundDetourConfig)
-	if err := json.Unmarshal(checked, detour); err != nil {
-		return err
+	_, err = buildInbound(checked, true)
+	return err
+}
+
+func recoverLoaderPanic(err *error) {
+	if r := recover(); r != nil {
+		*err = common.NewErrorf("xray-core config loader panicked: %v", r)
 	}
-	if err := checkUntrustedBuildInput(detour.StreamSetting, checked); err != nil {
-		return err
+}
+
+// Only portable validation uses the sanitized input and its build limits.
+// Managed inbounds build the original settings with the host files intact.
+func buildInbound(inbound []byte, validate bool) (*core.InboundHandlerConfig, error) {
+	detour := new(conf.InboundDetourConfig)
+	if err := json.Unmarshal(inbound, detour); err != nil {
+		return nil, err
+	}
+	if validate {
+		if err := checkUntrustedBuildInput(detour.StreamSetting, inbound); err != nil {
+			return nil, err
+		}
 	}
 	localizeNoiseScripts(detour.StreamSetting)
-	_, err = detour.Build()
-	return err
+	return detour.Build()
 }
 
 // ValidateXMCMask builds an "xmc" finalmask's settings through the vendored loader, which owns the

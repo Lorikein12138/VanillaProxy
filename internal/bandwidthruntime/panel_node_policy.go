@@ -108,14 +108,21 @@ func (n *Node) startAutomaticPolicy(config NodeConfig) error {
 	return nil
 }
 
+// HasAutomaticNodePolicy reports the configured mode without copying the account view.
+// It is true even before the node receives its first policy snapshot.
+func (panel *PanelRuntime) HasAutomaticNodePolicy() bool {
+	n := panel.Node()
+	return n != nil && n.policy != nil
+}
+
 // AutomaticAccountLookup freezes the current automatic account view for a
 // generated Xray config build. An empty ID explicitly authorizes unrestricted
 // service. An opted-in node requires the exact email and protocol credential.
 func (panel *PanelRuntime) AutomaticAccountLookup() func(protocol, email, credential string) (string, bool) {
-	n := panel.Node()
-	if n == nil || n.policy == nil {
+	if !panel.HasAutomaticNodePolicy() {
 		return nil
 	}
+	n := panel.Node()
 	n.mu.Lock()
 	state := n.policy.state
 	controls := maps.Clone(n.controls)

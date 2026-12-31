@@ -14,12 +14,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 )
 
-// DeviceOptions carries AmneziaWG 3.0's device-wide fields (header
-// protection, content padding, and the five session-timing knobs) --
-// mirrored from amneziawg.Instance's identically named fields by every
-// caller (see the 3 Desired{} call sites), not read from Instance
-// directly, since amneziawgnet has no dependency on internal/amneziawg
-// beyond the plain data types it already imports. Zero-value DeviceOptions
+// DeviceOptions carries device-wide settings for embedded AmneziaWG. Zero-value DeviceOptions
 // means amneziawg-go's own real-protocol defaults throughout: classic
 // (non-3.0) obfuscation, and its built-in session timings (120s/5s/180s/
 // 10s/18 attempts -- device/constants.go).
@@ -51,6 +46,21 @@ type DeviceOptions struct {
 	// Bandwidth optionally gates an embedded server's inner IP packets.
 	// A managed device keeps its peer configuration fixed until closed.
 	Bandwidth *BandwidthOptions
+}
+
+// DeviceOptionsFromObfuscation maps the shared inbound and outbound device settings.
+func DeviceOptionsFromObfuscation(obfuscation amneziawg.Obfuscation31) DeviceOptions {
+	return DeviceOptions{
+		HeaderProtectionKey:    obfuscation.HeaderProtectionKey,
+		ContentPaddingAddition: obfuscation.ContentPaddingAddition,
+		RekeyAfterTime:         obfuscation.RekeyAfterTime,
+		RekeyTimeout:           obfuscation.RekeyTimeout,
+		RejectAfterTime:        obfuscation.RejectAfterTime,
+		KeepaliveTimeout:       obfuscation.KeepaliveTimeout,
+		MaxHandshakeAttempts:   obfuscation.MaxHandshakeAttempts,
+		RandomTrailers:         obfuscation.RandomTrailers,
+		DisableCookies:         obfuscation.DisableCookies,
+	}
 }
 
 // Device is one running embedded AmneziaWG interface: an amneziawg-go

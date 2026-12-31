@@ -94,6 +94,26 @@ func hasBandwidthProxyOwners(inbound *model.Inbound) bool {
 	})
 }
 
+func enabledProxyOwnerEmails(db *gorm.DB, ids []int) (map[int]string, error) {
+	ids = uniqueInts(ids)
+	emails := make(map[int]string, len(ids))
+	for _, batch := range chunkInts(ids, sqlInChunk-1) {
+		var clients []struct {
+			ID    int
+			Email string
+		}
+		if err := db.Model(&model.ClientRecord{}).Select("id, email").
+			Where("id IN ? AND enable = ?", batch, true).
+			Scan(&clients).Error; err != nil {
+			return nil, err
+		}
+		for _, client := range clients {
+			emails[client.ID] = client.Email
+		}
+	}
+	return emails, nil
+}
+
 func pinBandwidthProxyOwners(db *gorm.DB, inbound *xray.InboundConfig) error {
 	accounts, err := bandwidthProxyAccounts(inbound.Protocol, inbound.Settings)
 	if err != nil {
@@ -111,20 +131,9 @@ func pinBandwidthProxyOwners(db *gorm.DB, inbound *xray.InboundConfig) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	emails := make(map[int]string, len(ids))
-	for start := 0; start < len(ids); start += sqlInChunk {
-		var clients []struct {
-			ID    int
-			Email string
-		}
-		if err := db.Model(&model.ClientRecord{}).Select("id, email").
-			Where("id IN ? AND enable = ?", ids[start:min(start+sqlInChunk, len(ids))], true).
-			Scan(&clients).Error; err != nil {
-			return err
-		}
-		for _, client := range clients {
-			emails[client.ID] = client.Email
-		}
+	emails, err := enabledProxyOwnerEmails(db, ids)
+	if err != nil {
+		return err
 	}
 	for _, account := range accounts {
 		if account.ClientID != nil {

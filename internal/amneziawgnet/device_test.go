@@ -19,6 +19,27 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/wireguard"
 )
 
+func TestDeviceOptionsFromObfuscation(t *testing.T) {
+	o := amneziawg.Obfuscation31{
+		HeaderProtectionKey: "key", ContentPaddingAddition: "1-2",
+		RekeyAfterTime: "120", RekeyTimeout: "5", RejectAfterTime: "180",
+		KeepaliveTimeout: "10", MaxHandshakeAttempts: "18",
+		RandomTrailers: true, DisableCookies: true,
+	}
+	want := DeviceOptions{
+		HeaderProtectionKey: "key", ContentPaddingAddition: "1-2",
+		RekeyAfterTime: "120", RekeyTimeout: "5", RejectAfterTime: "180",
+		KeepaliveTimeout: "10", MaxHandshakeAttempts: "18",
+		RandomTrailers: true, DisableCookies: true,
+	}
+	if got := DeviceOptionsFromObfuscation(o); got != want {
+		t.Fatalf("device options = %+v, want %+v", got, want)
+	}
+	if got := DeviceOptionsFromObfuscation(amneziawg.Obfuscation31{}); got != (DeviceOptions{}) {
+		t.Fatalf("empty settings should restore defaults, got %+v", got)
+	}
+}
+
 // TestNewDeviceHandshakeForwarderAndIdentity is Phase 1's real end-to-end
 // proof, not just a compile check: a genuine amneziawg-go client (via that
 // project's own tun/netstack.CreateNetTUN -- the client side doesn't need a
@@ -605,17 +626,7 @@ func TestValidatedObfuscationAlwaysApplies(t *testing.T) {
 					AllowedIPs: []string{"10.198.0.2/32"},
 				}},
 			}
-			opts := DeviceOptions{
-				HeaderProtectionKey:    o.HeaderProtectionKey,
-				ContentPaddingAddition: o.ContentPaddingAddition,
-				RekeyAfterTime:         o.RekeyAfterTime,
-				RekeyTimeout:           o.RekeyTimeout,
-				RejectAfterTime:        o.RejectAfterTime,
-				KeepaliveTimeout:       o.KeepaliveTimeout,
-				MaxHandshakeAttempts:   o.MaxHandshakeAttempts,
-				RandomTrailers:         o.RandomTrailers,
-				DisableCookies:         o.DisableCookies,
-			}
+			opts := DeviceOptionsFromObfuscation(o)
 			dev, err := newUnconfiguredDevice(inst, opts)
 			if err != nil {
 				t.Fatalf("newUnconfiguredDevice: %v", err)

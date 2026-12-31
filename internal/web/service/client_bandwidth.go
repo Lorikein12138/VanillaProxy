@@ -753,7 +753,7 @@ func bandwidthProxyLinkedClients(db *gorm.DB) (map[int]bool, error) {
 
 func requestBandwidthProxyOwnerReconcile(ids ...int) {
 	node := activeBandwidthNode.Load()
-	if node == nil || node.panel.AutomaticAccountLookup() == nil {
+	if node == nil || !node.panel.HasAutomaticNodePolicy() {
 		return
 	}
 	linked, err := bandwidthProxyLinkedClients(database.GetDB())

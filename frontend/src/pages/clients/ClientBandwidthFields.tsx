@@ -3,12 +3,13 @@ import { Alert, Button, Checkbox, Input, InputNumber, Radio, Space, Spin, Typogr
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import type { ClientBandwidth, ClientBandwidthPolicy } from '@/api/queries/clientBandwidth';
+import { useNodesQuery, type NodeRecord } from '@/api/queries/useNodesQuery';
 import {
   bandwidthTotalMode,
-  type ClientBandwidth,
-  type ClientBandwidthPolicy,
-} from '@/api/queries/clientBandwidth';
-import { useNodesQuery, type NodeRecord } from '@/api/queries/useNodesQuery';
+  getBandwidthNodeKeys,
+  retainedBandwidthNodeKeys,
+} from '@/lib/clients/bandwidth';
 import type { InboundOption } from '@/schemas/client';
 
 function formatMbps(bitsPerSecond: number) {
@@ -22,51 +23,6 @@ function parseMbps(megabitsPerSecond: string) {
   const [whole, fraction = ''] = megabitsPerSecond.split('.');
   const bitsPerSecond = Number(`${whole}${fraction.padEnd(6, '0')}`);
   return Number.isSafeInteger(bitsPerSecond) ? bitsPerSecond : undefined;
-}
-
-export function getBandwidthNodeKeys(
-  inbounds: InboundOption[],
-  inboundIds: number[],
-  proxyNodeKeys: string[] = [],
-) {
-  const inboundSet = new Set(inboundIds);
-  const selectedKeys = new Set<string>();
-  for (const inbound of inbounds) {
-    if (inboundSet.has(inbound.id) && inbound.bandwidthNodeKey) {
-      selectedKeys.add(inbound.bandwidthNodeKey);
-    }
-  }
-  const accountOnlyKeys = new Set(proxyNodeKeys.filter((key) => !selectedKeys.has(key)));
-  const nodeKeys = new Set<string>();
-  // Inbound options follow subscription order. Rank each physical node by its
-  // first selected inbound, or by its first known inbound for proxy-only nodes.
-  for (const inbound of inbounds) {
-    const key = inbound.bandwidthNodeKey;
-    if (key && (inboundSet.has(inbound.id) || accountOnlyKeys.has(key))) {
-      nodeKeys.add(key);
-    }
-  }
-  for (const key of proxyNodeKeys) nodeKeys.add(key);
-  return nodeKeys;
-}
-
-export function sameInboundSelection(left: number[], right: number[]) {
-  const leftIds = new Set(left);
-  const rightIds = new Set(right);
-  return leftIds.size === rightIds.size && [...leftIds].every((id) => rightIds.has(id));
-}
-
-export function retainedBandwidthNodeKeys(
-  policy: ClientBandwidth | undefined,
-  inboundIds: number[],
-  originalInboundIds?: number[],
-) {
-  if (originalInboundIds && sameInboundSelection(inboundIds, originalInboundIds)) {
-    // The account's committed keys are authoritative even if the options
-    // request failed. A total-only edit must preserve existing node caps.
-    return policy?.accountNodeKeys ?? policy?.proxyNodeKeys;
-  }
-  return policy?.proxyNodeKeys ?? policy?.accountNodeKeys;
 }
 
 // /nodes/list and /nodes/overview share the same tree. Match NodeList's
