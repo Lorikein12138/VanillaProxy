@@ -114,6 +114,13 @@ describe('rawInboundToFormValues', () => {
     });
   }
 
+  it('keeps the original stream settings separate from the editable form', () => {
+    const streamSettings = { network: 'tcp', tcpSettings: { header: { type: 'none' } } };
+    const values = rawInboundToFormValues({ ...vlessRow, streamSettings });
+    streamSettings.tcpSettings.header.type = 'http';
+    expect(values.streamSettings).toMatchObject({ tcpSettings: { header: { type: 'none' } } });
+  });
+
   it('produces values that the InboundFormSchema accepts', () => {
     const values = rawInboundToFormValues(vlessRow);
     const result = InboundFormSchema.safeParse(values);

@@ -85,7 +85,7 @@ func selectBandwidthAWGInstances(instances []amneziawg.Instance, lookup func(str
 		}
 		if len(ids) != 0 {
 			desired = append(desired, amneziawgnet.BandwidthDesired{
-				Desired: amneziawgnet.Desired{Instance: inst, Options: bandwidthAWGDeviceOptions(inst.Obfuscation)}, ClientIDs: ids,
+				Desired: amneziawgnet.Desired{Instance: inst, Options: amneziawgnet.DeviceOptionsFromObfuscation(inst.Obfuscation)}, ClientIDs: ids,
 			})
 		}
 	}
@@ -448,7 +448,7 @@ func (s *XrayService) reconcileBandwidthAmneziaWG() {
 		if inst.KernelMode || kernel[inst.Id] || !exists || relay.Tag != inst.Tag || !awgRelayIncludesPeers(relay, inst) {
 			continue
 		}
-		desired = append(desired, amneziawgnet.Desired{Instance: inst, Options: bandwidthAWGDeviceOptions(inst.Obfuscation)})
+		desired = append(desired, amneziawgnet.Desired{Instance: inst, Options: amneziawgnet.DeviceOptionsFromObfuscation(inst.Obfuscation)})
 	}
 	manager.Reconcile(desired)
 }
@@ -468,18 +468,4 @@ func awgRelayIncludesPeers(relay xray.InboundConfig, inst amneziawg.Instance) bo
 		}
 	}
 	return true
-}
-
-func bandwidthAWGDeviceOptions(obfuscation amneziawg.Obfuscation31) amneziawgnet.DeviceOptions {
-	return amneziawgnet.DeviceOptions{
-		HeaderProtectionKey:    obfuscation.HeaderProtectionKey,
-		ContentPaddingAddition: obfuscation.ContentPaddingAddition,
-		RekeyAfterTime:         obfuscation.RekeyAfterTime,
-		RekeyTimeout:           obfuscation.RekeyTimeout,
-		RejectAfterTime:        obfuscation.RejectAfterTime,
-		KeepaliveTimeout:       obfuscation.KeepaliveTimeout,
-		MaxHandshakeAttempts:   obfuscation.MaxHandshakeAttempts,
-		RandomTrailers:         obfuscation.RandomTrailers,
-		DisableCookies:         obfuscation.DisableCookies,
-	}
 }

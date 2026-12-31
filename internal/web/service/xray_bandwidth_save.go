@@ -66,11 +66,11 @@ func filterBandwidthDepletedClients(tx *gorm.DB, candidate *model.Inbound) error
 	// Account validation must likewise omit non-renewing depleted clients.
 	condition, args := depletedCond(tx)
 	disabled := make(map[int]bool)
-	for start := 0; start < len(ids); start += sqlInChunk {
+	for _, batch := range chunkInts(ids, sqlInChunk-len(args)) {
 		var found []int
 		if err := tx.Model(&xray.ClientTraffic{}).Where(condition, args...).
 			Where("(reset = 0 AND reset_day = 0 AND reset_weekday = 0) OR (reset_max > 0 AND reset_count >= reset_max)").
-			Where("id IN ?", ids[start:min(start+sqlInChunk, len(ids))]).Pluck("id", &found).Error; err != nil {
+			Where("id IN ?", batch).Pluck("id", &found).Error; err != nil {
 			return err
 		}
 		for _, id := range found {

@@ -28,6 +28,47 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
+func TestNodeSnapshotQueriesSharedProxyOwnerOnce(t *testing.T) {
+	setupConflictDB(t)
+	db := database.GetDB()
+	owner := model.ClientRecord{Email: "shared@proxy.test"}
+	if err := db.Create(&owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	settings := fmt.Sprintf(`{"accounts":[{"user":"u","pass":"p","bandwidthClientId":%d}]}`, owner.Id)
+	inbounds := make([]*model.Inbound, sqlInChunk+1)
+	for i := range inbounds {
+		inbounds[i] = &model.Inbound{Id: i + 1, Protocol: model.HTTP, Enable: true, OriginNodeGuid: "peer", Settings: settings}
+	}
+	queries := countTableQueries(t, "clients", func() {
+		rows, err := nodeSnapshotProxyBindingsWithDB(db, inbounds, "peer")
+		if err != nil || len(rows) != len(inbounds) {
+			t.Fatalf("snapshot returned %d rows: %v", len(rows), err)
+		}
+		for _, row := range rows {
+			bindings := row.BandwidthProxyBindings
+			if bindings == nil || len(*bindings) != 1 || (*bindings)[0].OwnerEmail != owner.Email {
+				t.Fatalf("lost shared proxy owner for inbound %d", row.Id)
+			}
+		}
+	})
+	if queries != 1 {
+		t.Fatalf("queried the same proxy owner %d times, want 1", queries)
+	}
+}
+
+func TestNodeSyncAuthPreservesUnlinkedClientsAndSettings(t *testing.T) {
+	const settings = `{"extra":{"keep":true},"clients":[{"email":"a","password":"new","pass":"old"},{"email":"b","pass":"keep"}]}`
+	const want = `{"extra":{"keep":true},"clients":[{"email":"a","password":"new"},{"email":"b","pass":"keep"}]}`
+	credentials := map[string]string{"a": "new"}
+	assertJSONEqual(t, overlayNodeSyncAuth(settings, model.MASQUE, credentials), want)
+	for _, unchanged := range []string{`{ "clients": [{"email":"a","password":"new"}] }`, `{"clients":{}}`, `{`} {
+		if got := overlayNodeSyncAuth(unchanged, model.MASQUE, credentials); got != unchanged {
+			t.Fatalf("rewrote unchanged settings: %s", got)
+		}
+	}
+}
+
 func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
 	setupConflictDB(t)
 	db := database.GetDB()
@@ -66,6 +107,16 @@ func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
 	leafA := (*rows[0].BandwidthProxyBindings)[0]
 	if leafA.LeafOwnerKey == "" || leafA.LeafOwnerKey != (*rows[1].BandwidthProxyBindings)[0].LeafOwnerKey {
 		t.Fatal("the leaf owner key must be stable across HTTP and Mixed inbounds")
+	}
+	if err := db.Model(&peerOwner).Update("created_at", peerOwner.CreatedAt+1).Error; err != nil {
+		t.Fatal(err)
+	}
+	edited, err := nodeSnapshotProxyBindings([]*model.Inbound{
+		{Protocol: model.HTTP, OriginNodeGuid: peerGUID, Enable: true, Settings: `{"accounts":[` + marked + `]}`},
+	}, peerGUID)
+	if err != nil || len(edited) != 1 || edited[0].BandwidthProxyBindings == nil ||
+		len(*edited[0].BandwidthProxyBindings) != 1 || (*edited[0].BandwidthProxyBindings)[0].LeafOwnerKey != leafA.LeafOwnerKey {
+		t.Fatalf("mutable creation date changed an existing leaf owner identity: %v", err)
 	}
 	if err := db.Model(&peerOwner).Update("enable", false).Error; err != nil {
 		t.Fatal(err)
@@ -282,11 +333,6 @@ func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
 	rows[0].BandwidthProxyBindings = &[]runtime.BandwidthProxyBinding{leafA}
 	publish()
 	merge(fetch(&node))
-	leafEdited := peerOwner
-	leafEdited.CreatedAt++
-	if remoteProxyOwnerKey(peerGUID, leafEdited) != leafA.LeafOwnerKey {
-		t.Fatal("mutable creation date changed an existing leaf owner identity")
-	}
 	if err := db.Delete(&model.ClientRecord{}, hubOwnerID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +369,7 @@ func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
 	assertOwnerNode(email)
 
 	leafB := leafA
-	leafB.LeafOwnerKey = remoteProxyOwnerKey(peerGUID, model.ClientRecord{Id: peerOwnerID + 1})
+	leafB.LeafOwnerKey = remoteProxyOwnerKey(peerGUID, peerOwnerID+1)
 	rows[0].BandwidthProxyBindings = &[]runtime.BandwidthProxyBinding{leafB}
 	publish()
 	merge(fetch(&node))
@@ -332,7 +378,7 @@ func TestRemoteBandwidthProxySnapshotBindsExactOwnerOnDirectPeer(t *testing.T) {
 	const lateEmail = "late@proxy.test"
 	late := leafA
 	late.OwnerEmail = lateEmail
-	late.LeafOwnerKey = remoteProxyOwnerKey(peerGUID, model.ClientRecord{Id: peerOwnerID + 2})
+	late.LeafOwnerKey = remoteProxyOwnerKey(peerGUID, peerOwnerID+2)
 	rows[0].BandwidthProxyBindings = &[]runtime.BandwidthProxyBinding{late}
 	publish()
 	merge(fetch(&node))
@@ -428,7 +474,7 @@ func TestRemoteProxyOnlyBandwidthSettingsAndOrphanProtection(t *testing.T) {
 		}
 		bindings, err := json.Marshal([]storedRemoteProxyBinding{{
 			BandwidthProxyBinding: runtime.BandwidthProxyBinding{
-				OwnerEmail: owner.Email, LeafOwnerKey: remoteProxyOwnerKey(peer.Guid, owner),
+				OwnerEmail: owner.Email, LeafOwnerKey: remoteProxyOwnerKey(peer.Guid, owner.Id),
 				CredentialFingerprint: bandwidthexchange.CredentialFingerprint(string(inbound.Protocol),
 					bandwidthexchange.CredentialParts("proxy-user", "proxy-secret")),
 			},
@@ -531,7 +577,7 @@ func TestRemoteProxyBindingsSurviveReusedMirrorID(t *testing.T) {
 		t.Helper()
 		bindings, err := json.Marshal([]storedRemoteProxyBinding{{
 			BandwidthProxyBinding: runtime.BandwidthProxyBinding{
-				OwnerEmail: owner.Email, LeafOwnerKey: remoteProxyOwnerKey(peer.Guid, owner),
+				OwnerEmail: owner.Email, LeafOwnerKey: remoteProxyOwnerKey(peer.Guid, owner.Id),
 				CredentialFingerprint: bandwidthexchange.CredentialFingerprint("http", bandwidthexchange.CredentialParts("proxy-user", password)),
 			},
 			ClientID: owner.Id,

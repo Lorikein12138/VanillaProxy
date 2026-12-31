@@ -62,7 +62,7 @@ func validateSavedBandwidthInbound(inbound *model.Inbound) error {
 	var emails []string
 	switch inbound.Protocol {
 	case model.TUIC:
-		if bandwidthSidecarLookup(node) != nil {
+		if node.panel.HasAutomaticNodePolicy() {
 			return nil
 		}
 		inst, _ := tuic.InstanceFromInbound(inbound)
@@ -93,7 +93,7 @@ func validateSavedBandwidthInbound(inbound *model.Inbound) error {
 				})
 			}
 			resolve := node.panel.AccountID
-			if node.panel.AutomaticAccountLookup() != nil {
+			if node.panel.HasAutomaticNodePolicy() {
 				resolve = func(string) (string, bool) { return "validation", true }
 			}
 			if err := amneziawgkern.ValidateBandwidthInstance(inst, resolve); err != nil {
@@ -109,7 +109,7 @@ func validateSavedBandwidthInbound(inbound *model.Inbound) error {
 				emails = append(emails, client.Email)
 			}
 		}
-		if bandwidthSidecarLookup(node) != nil {
+		if node.panel.HasAutomaticNodePolicy() {
 			for _, email := range emails {
 				if len(email) > 255 || !validBandwidthXrayIdentity(email) {
 					return fmt.Errorf("embedded AmneziaWG inbound %q requires valid relay emails", inbound.Tag)
@@ -155,7 +155,7 @@ func ConfigureBandwidthNode(panel *bandwidthruntime.PanelRuntime) error {
 	if err := mtproto.GetManager().ConfigureBandwidth(node.mtprotoOptions); err != nil {
 		return err
 	}
-	if bandwidthSidecarLookup(node) != nil {
+	if node.panel.HasAutomaticNodePolicy() {
 		if err := tuic.GetManager().ConfigureAutomaticBandwidth(panel.Node().Acquire); err != nil {
 			return err
 		}
@@ -553,7 +553,7 @@ func (s *XrayService) ApplyBandwidthXrayPolicy(ctx context.Context, panel *bandw
 		}
 	}()
 	if err != nil {
-		if changed && node.panel.AutomaticAccountLookup() != nil {
+		if changed && node.panel.HasAutomaticNodePolicy() {
 			err = errors.Join(err, reconcileKernel(true), mtproto.GetManager().Reconcile(nil))
 		}
 		return nil, err

@@ -1,3 +1,4 @@
+import { foldUsersAlias } from '@/schemas/protocols/inbound/users-alias';
 import { RandomUtil, Wireguard } from '@/utils';
 import {
   type AwgObfuscation,
@@ -89,15 +90,13 @@ function withFreshCredentials(protocol: string, settings: JsonRecord): JsonRecor
       return { ...settings, password: RandomUtil.randomShadowsocksPassword(method) };
     }
     case Protocols.HTTP:
-    case Protocols.MIXED:
-    // auth is kept. A no-auth Mixed row's stored accounts apply once auth is switched to password.
-    {
-      const { users, ...rest } = settings;
-      const accounts = settings.accounts ?? users;
-      if (!Array.isArray(accounts)) return rest;
+    case Protocols.MIXED: {
+      // Keep stored accounts even when password authentication is currently off.
+      const folded = foldUsersAlias(protocol, settings) as JsonRecord;
+      if (!Array.isArray(folded.accounts)) return folded;
       return {
-        ...rest,
-        accounts: accounts.map((account) => ({
+        ...folded,
+        accounts: folded.accounts.map((account) => ({
           ...createDefaultProxyAccount(),
           ...(isRecord(account) && account.bandwidthClientId != null
             ? { bandwidthClientId: account.bandwidthClientId }

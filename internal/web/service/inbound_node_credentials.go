@@ -357,24 +357,17 @@ func nodeSnapshotProxyBindingsWithDB(db *gorm.DB, inbounds []*model.Inbound, sel
 			}
 		}
 	}
-	owners := make(map[int]model.ClientRecord)
-	for _, batch := range chunkInts(ids, sqlInChunk) {
-		var clients []model.ClientRecord
-		if err := db.Select("id, email").
-			Where("id IN ? AND enable = ?", batch, true).Find(&clients).Error; err != nil {
-			return nil, err
-		}
-		for _, client := range clients {
-			owners[client.Id] = client
-		}
+	owners, err := enabledProxyOwnerEmails(db, ids)
+	if err != nil {
+		return nil, err
 	}
 	for index, accounts := range marked {
 		row := &rows[index]
 		for _, account := range accounts {
-			if owner := owners[*account.ClientID]; validBandwidthXrayIdentity(owner.Email) {
+			if email := owners[*account.ClientID]; validBandwidthXrayIdentity(email) {
 				*row.BandwidthProxyBindings = append(*row.BandwidthProxyBindings, runtime.BandwidthProxyBinding{
-					OwnerEmail:            owner.Email,
-					LeafOwnerKey:          remoteProxyOwnerKey(selfGUID, owner),
+					OwnerEmail:            email,
+					LeafOwnerKey:          remoteProxyOwnerKey(selfGUID, *account.ClientID),
 					CredentialFingerprint: bandwidthexchange.CredentialFingerprint(string(row.Protocol), account.credential()),
 				})
 			}
@@ -387,9 +380,9 @@ func nodeSnapshotProxyBindingsWithDB(db *gorm.DB, inbounds []*model.Inbound, sel
 	return rows, nil
 }
 
-func remoteProxyOwnerKey(guid string, owner model.ClientRecord) string {
+func remoteProxyOwnerKey(guid string, ownerID int) string {
 	return bandwidthexchange.CredentialFingerprint("vanillaproxy-proxy-owner-v1",
-		bandwidthexchange.CredentialParts(guid, strconv.Itoa(owner.Id)))
+		bandwidthexchange.CredentialParts(guid, strconv.Itoa(ownerID)))
 }
 
 func nodeSyncAuthField(protocol model.Protocol) string {
@@ -406,12 +399,8 @@ func nodeSyncAuthField(protocol model.Protocol) string {
 }
 
 func overlayNodeSyncAuth(settings string, protocol model.Protocol, credentials map[string]string) string {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal([]byte(settings), &fields) != nil {
-		return settings
-	}
-	var clients []json.RawMessage
-	if json.Unmarshal(fields["clients"], &clients) != nil {
+	members, clients, ok := splitSettingsClients(settings)
+	if !ok {
 		return settings
 	}
 	key := nodeSyncAuthField(protocol)
@@ -444,7 +433,6 @@ func overlayNodeSyncAuth(settings string, protocol model.Protocol, credentials m
 	if !changed {
 		return settings
 	}
-	fields["clients"], _ = json.Marshal(clients)
-	encoded, _ := json.Marshal(fields)
-	return string(encoded)
+	encoded, _ := joinSettingsClients(settings, members, clients)
+	return encoded
 }

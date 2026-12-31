@@ -34,6 +34,11 @@ func TestRateOnlyPolicyRetryPreservesLiveBindings(t *testing.T) {
 }
 
 func TestAutomaticNodePolicyActivationAndRestart(t *testing.T) {
+	for _, inactive := range []*PanelRuntime{nil, {}, {node: &Node{}}} {
+		if inactive.HasAutomaticNodePolicy() {
+			t.Fatal("automatic node policy reported without a configured policy")
+		}
+	}
 	spec := `{"node":` + strings.Replace(testPanelNode, `"id":`, `"allowUnmeteredXrayAccounts":true,"id":`, 1) + `}`
 	path, _ := writePanelTestConfig(t, spec, testPanelToken)
 	start := func() *PanelRuntime {
@@ -50,6 +55,9 @@ func TestAutomaticNodePolicyActivationAndRestart(t *testing.T) {
 		return panel
 	}
 	panel := start()
+	if !panel.HasAutomaticNodePolicy() {
+		t.Fatal("automatic mode must be visible before the first snapshot")
+	}
 	lookup := panel.AutomaticAccountLookup()
 	if lookup == nil {
 		t.Fatal("automatic Xray accounts must use an empty allowlist before the first snapshot")

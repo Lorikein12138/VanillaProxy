@@ -77,6 +77,22 @@ function sourceInbound() {
 }
 
 describe('buildClonePayload', () => {
+  it.each(['http', 'mixed'])(
+    'resolves %s account aliases before cloning local bindings',
+    (protocol) => {
+      const users = [{ user: 'old', pass: 'secret', bandwidthClientId: 15 }];
+      const source = new DBInbound({ protocol, settings: { users } });
+      const local = JSON.parse(buildClonePayload(source, 23456, null).settings);
+      expect(local.accounts).toEqual([
+        { user: expect.any(String), pass: expect.any(String), bandwidthClientId: 15 },
+      ]);
+      expect(local).not.toHaveProperty('users');
+      const remote = JSON.parse(buildClonePayload(source, 23456, 5).settings);
+      expect(remote.accounts[0]).not.toHaveProperty('bandwidthClientId');
+      expect(remote).not.toHaveProperty('users');
+    },
+  );
+
   it('keeps account ownership within the original local panel', () => {
     const settings = { accounts: [{ user: 'proxy-user', pass: 'secret', bandwidthClientId: 15 }] };
     const remote = new DBInbound({ protocol: 'http', nodeId: 5, settings });

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
 import {
   AutoComplete,
   Button,
@@ -35,10 +34,8 @@ import ClientExternalLinksFields from './ClientExternalLinksFields';
 import { useDatepicker } from '@/hooks/useDatepicker';
 import { useClientHwids } from '@/hooks/useClientHwids';
 import { useRawHostsQuery } from '@/api/queries/useRawHostsQuery';
-import { keys } from '@/api/queryKeys';
 import {
-  bandwidthTotalMode,
-  fetchClientBandwidth,
+  useClientBandwidthQuery,
   saveClientBandwidth,
   type ClientBandwidthPolicy,
 } from '@/api/queries/clientBandwidth';
@@ -61,11 +58,8 @@ import type {
 } from '@/hooks/useClients';
 import { useFail2banStatusQuery, getLimitIpNotice } from '@/api/queries/useFail2banStatusQuery';
 import ClientRenewalFields from './ClientRenewalFields';
-import ClientBandwidthFields, {
-  getBandwidthNodeKeys,
-  retainedBandwidthNodeKeys,
-  sameInboundSelection,
-} from './ClientBandwidthFields';
+import ClientBandwidthFields from './ClientBandwidthFields';
+import { defaultBandwidth, prepareBandwidthPolicy } from '@/lib/clients/bandwidth';
 import { ClientFormSchema, ClientCreateFormSchema, type ClientFormValues } from '@/schemas/client';
 import './ClientFormModal.css';
 
@@ -116,24 +110,10 @@ interface SaveCreatePayload {
   bandwidth?: ClientBandwidthPolicy;
 }
 
-const defaultBandwidth: ClientBandwidthPolicy = { totalBitsPerSecond: 0, nodeBitsPerSecond: {} };
-
 interface SavedEdit {
   email: string;
   inboundIds: number[];
   signature: string;
-}
-
-function sameBandwidthPolicy(
-  left: ClientBandwidthPolicy,
-  right: ClientBandwidthPolicy,
-  nodeKeys: Set<string>,
-) {
-  return (
-    bandwidthTotalMode(left) === bandwidthTotalMode(right) &&
-    left.totalBitsPerSecond === right.totalBitsPerSecond &&
-    [...nodeKeys].every((key) => left.nodeBitsPerSecond[key] === right.nodeBitsPerSecond[key])
-  );
 }
 
 interface ClientFormModalProps {
@@ -356,13 +336,10 @@ export default function ClientFormModal({
   const initialClientValues = useRef<Values | null>(null);
   const savedEdit = useRef<SavedEdit | null>(null);
   const clientEmail = client?.email ?? '';
-  const bandwidth = useQuery({
-    queryKey: keys.clients.bandwidth(clientEmail),
-    queryFn: ({ signal }) => fetchClientBandwidth(clientEmail, signal),
-    enabled: open && isEdit && !!clientEmail && activeTab === 'bandwidth' && !bandwidthDraft,
-    staleTime: 0,
-    retry: false,
-  });
+  const bandwidth = useClientBandwidthQuery(
+    clientEmail,
+    open && isEdit && activeTab === 'bandwidth' && !bandwidthDraft,
+  );
   const [resetting, setResetting] = useState(false);
   const [clientIps, setClientIps] = useState<ClientIpInfo[]>([]);
   const [ipsLoading, setIpsLoading] = useState(false);
@@ -865,50 +842,17 @@ export default function ClientFormModal({
       setActiveTab('links');
       return;
     }
-    let bandwidthPolicy: ClientBandwidthPolicy | undefined;
-    const baselineBandwidth = isEdit ? bandwidth.data : defaultBandwidth;
-    if (bandwidthDraft && baselineBandwidth) {
-      const selectedIds = values.inboundIds || [];
-      if (isEdit && !sameInboundSelection(selectedIds, attachedIds)) {
-        const mappedIds = new Set(
-          inbounds.filter((inbound) => inbound.bandwidthNodeKey).map((inbound) => inbound.id),
-        );
-        if ([...selectedIds, ...attachedIds].some((id) => !mappedIds.has(id))) {
-          setActiveTab('bandwidth');
-          messageApi.error(t('pages.clients.bandwidth.loadError'));
-          return;
-        }
-      }
-      const nodeKeys = getBandwidthNodeKeys(
-        inbounds,
-        selectedIds,
-        isEdit ? retainedBandwidthNodeKeys(bandwidth.data, selectedIds, attachedIds) : undefined,
-      );
-      if (!isEdit || !sameBandwidthPolicy(bandwidthDraft, baselineBandwidth, nodeKeys)) {
-        const { totalBitsPerSecond } = bandwidthDraft;
-        const totalMode = bandwidthTotalMode(bandwidthDraft);
-        const nodeBitsPerSecond = Object.fromEntries(
-          Object.entries(bandwidthDraft.nodeBitsPerSecond).filter(([key]) => nodeKeys.has(key)),
-        );
-        if (totalMode === 'limited' && totalBitsPerSecond <= 0) {
-          setActiveTab('bandwidth');
-          messageApi.error(t('pages.clients.bandwidth.positiveTotal'));
-          return;
-        }
-        if (
-          totalBitsPerSecond > 0 &&
-          Object.values(nodeBitsPerSecond).some((rate) => rate > totalBitsPerSecond)
-        ) {
-          setActiveTab('bandwidth');
-          messageApi.error(t('pages.clients.bandwidth.nodeExceedsTotal'));
-          return;
-        }
-        bandwidthPolicy = {
-          totalBitsPerSecond,
-          nodeBitsPerSecond,
-          totalMode,
-        };
-      }
+    const { policy: bandwidthPolicy, error } = prepareBandwidthPolicy(
+      bandwidthDraft,
+      bandwidth.data,
+      inbounds,
+      values.inboundIds ?? [],
+      isEdit ? attachedIds : undefined,
+    );
+    if (error) {
+      setActiveTab('bandwidth');
+      messageApi.error(t(`pages.clients.bandwidth.${error}`));
+      return;
     }
 
     if (

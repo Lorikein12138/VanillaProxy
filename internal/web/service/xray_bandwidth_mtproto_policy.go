@@ -47,7 +47,7 @@ func (node *managedBandwidthNode) mtprotoOptions(inst mtproto.Instance) (*mtprot
 }
 
 func (s *XrayService) reconcileBandwidthMTProtoPolicy(node *managedBandwidthNode) error {
-	if node.panel.AutomaticAccountLookup() == nil {
+	if !node.panel.HasAutomaticNodePolicy() {
 		return nil
 	}
 	manager := mtproto.GetManager()
