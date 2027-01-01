@@ -485,7 +485,7 @@ describe('client bandwidth policy', () => {
     const pending = 'Policy saved. Waiting for node synchronization or leases to take effect.';
     expect(screen.getByText(pending)).toBeTruthy();
     expect(
-      screen.getByText(/TRANSFER, Node 21 via TRANSFER, Local panel, guid:unknown/),
+      screen.getByText(/Local panel, TRANSFER, Node 21 via TRANSFER, guid:unknown/),
     ).toBeTruthy();
     saved.pending = false;
     saved.unavailableNodeKeys = ['node:12'];
