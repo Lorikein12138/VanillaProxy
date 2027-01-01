@@ -297,6 +297,11 @@ func (m *inboundClientMutation) push(s *ClientService, rt runtime.Runtime, inbou
 	}
 	batch := nodeClientBatch{generation: m.dbGen}
 	complete = apply(ctx, &batch)
+	if complete {
+		// The first publication may have reached the peer before its live
+		// credentials. Ask for a fresh readiness acknowledgement now.
+		clientBandwidthAuthority.Load().RequestPolicyRefresh()
+	}
 	s.recordClientNodePush(nodeID, complete || batch.err != nil || batch.result.DownstreamPending, batch.result, batch.err)
 	if batch.err != nil {
 		logger.Warning("Error applying clients on", rt.Name(), ":", batch.err)

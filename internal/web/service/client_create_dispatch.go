@@ -195,6 +195,7 @@ func (s *ClientService) applyClientCreateBatch(ctx context.Context, nodeID int, 
 		s.recordClientNodePush(nodeID, true, runtime.ClientApplyResult{}, err)
 		logger.Warning("Error applying clients on", remote.Name(), ":", err)
 	}
+	clientBandwidthAuthority.Load().RequestPolicyRefresh()
 	for i, push := range batch {
 		if i >= len(acknowledged) || !acknowledged[i] || push.advance == nil {
 			remote.ForgetPushedInbound(push.inbound.Tag)

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 
 import { keys } from '@/api/queryKeys';
@@ -15,6 +15,7 @@ const clientBandwidthSchema = clientBandwidthPolicySchema.extend({
   available: z.boolean(),
   accountNodeKeys: z.array(z.string()).optional(),
   proxyNodeKeys: z.array(z.string()).optional(),
+  managedNodeKeys: z.array(z.string()).optional(),
   unavailableNodeKeys: z.array(z.string()).optional(),
   pending: z.boolean().optional(),
 });
@@ -42,12 +43,19 @@ export async function saveClientBandwidth(email: string, policy: ClientBandwidth
   return { success: msg.success, msg: msg.msg, saved };
 }
 
-export function useClientBandwidthQuery(email: string, enabled: boolean) {
-  return useQuery({
+export function clientBandwidthQuery(email: string) {
+  return queryOptions({
     queryKey: keys.clients.bandwidth(email),
     queryFn: ({ signal }) => fetchClientBandwidth(email, signal),
-    enabled: enabled && !!email,
+    refetchInterval: ({ state }) => {
+      if (!state.data?.pending) return false;
+      return state.status === 'error' || state.dataUpdateCount > 5 ? 5000 : 1000;
+    },
     staleTime: 0,
     retry: false,
   });
+}
+
+export function useClientBandwidthQuery(email: string, enabled: boolean) {
+  return useQuery({ ...clientBandwidthQuery(email), enabled: enabled && !!email });
 }

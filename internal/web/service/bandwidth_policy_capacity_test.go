@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthruntime"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
@@ -161,6 +163,54 @@ func setAllCapacityFixtureRates(t *testing.T) []model.ClientRecord {
 		t.Fatal(err)
 	}
 	return records
+}
+
+func TestBandwidthRejectsUnpairedInboundBeforeDispatch(t *testing.T) {
+	setupBulkDB(t)
+	db := database.GetDB()
+	managed := seedCapacityRemoteNode(t, "managed")
+	other := seedCapacityRemoteNode(t, "unpaired")
+	clients := capacityVLESSFixture()[:1]
+	original := seedCapacityVLESS(t, managed.Id, 52621, clients, true)
+	target := seedCapacityVLESS(t, other.Id, 52622, clients, false)
+	alternate := seedCapacityVLESS(t, managed.Id, 52623, nil, false)
+	record := setAllCapacityFixtureRates(t)[0]
+	setTestBandwidthAuthorityPeer(t, managed.Id)
+	probed := other
+	probed.Enable = false
+	if err := db.Model(&other).Updates(map[string]any{"address": "127.0.0.2", "enable": false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := (&NodeService{}).SwitchOnAnswering(&probed, HeartbeatPatch{}); err == nil || !strings.Contains(err.Error(), "binding changed") {
+		t.Fatal("a concurrent endpoint replacement reused the original heartbeat")
+	}
+	if err := (&NodeService{}).SetEnable(other.Id, true); err == nil {
+		t.Fatal("node activation skipped the bandwidth handshake")
+	}
+	var stored model.Node
+	if err := db.First(&stored, other.Id).Error; err != nil || stored.Enable {
+		t.Fatalf("unpaired node was activated: %v", err)
+	}
+	svc := &ClientService{}
+	if _, err := svc.Attach(&InboundService{}, record.Id, []int{alternate.Id, target.Id}); err == nil || !strings.Contains(err.Error(), synthNodeGuid(other.Id)) {
+		t.Fatalf("unpaired attach error = %v", err)
+	}
+	ids, err := svc.GetInboundIdsForRecord(record.Id)
+	if err != nil || len(ids) != 1 || ids[0] != original.Id {
+		t.Fatalf("rejected attachment changed membership: %v, %v", ids, err)
+	}
+	policy, err := readClientBandwidth(db, record.Id)
+	if err != nil || policy.TotalBitsPerSecond != 1000 {
+		t.Fatalf("rejected attachment changed cap: %v, %v", policy, err)
+	}
+	if err := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
+		return tx.Create(&model.ClientInbound{ClientId: record.Id, InboundId: target.Id}).Error
+	}); err == nil || !strings.Contains(err.Error(), synthNodeGuid(other.Id)) {
+		t.Fatalf("transaction accepted a missing peer: %v", err)
+	}
+	if ids, err := svc.GetInboundIdsForRecord(record.Id); err != nil || len(ids) != 1 || ids[0] != original.Id {
+		t.Fatalf("failed transaction retained an unmetered route: %v, %v", ids, err)
+	}
 }
 
 func TestBandwidthCapacityRejectsCrossPeerDetach(t *testing.T) {

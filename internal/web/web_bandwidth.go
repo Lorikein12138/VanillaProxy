@@ -15,6 +15,8 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawgnet"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/global"
 )
 
 const bandwidthExchangePath = "/bandwidth/v1/exchange"
@@ -42,6 +44,7 @@ func mountBandwidthEndpoint(group *gin.RouterGroup, path string, handler http.Ha
 			c.AbortWithStatus(http.StatusNotFound)
 			return
 		}
+		c.Header(wirecodec.InstanceHeader, global.PanelInstance)
 		handler.ServeHTTP(c.Writer, c.Request)
 	})
 }

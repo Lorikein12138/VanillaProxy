@@ -71,7 +71,6 @@ func TestClientWritesRequireVisionOnlyForManagedEncryptedVLESS(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	setTestBandwidthAuthorityPeer(t, node.Id)
 
 	const encrypted = `{"decryption":"mlkem768x25519plus.native.600s.G3cdPSd1-NnlpTbWNSM5vHsT5VNzWfFzYSKwbUMnV1Y","clients":[]}`
 	const reality = `{"network":"tcp","security":"reality"}`
@@ -107,6 +106,11 @@ func TestClientWritesRequireVisionOnlyForManagedEncryptedVLESS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Seed the pre-enrollment flow, which must remain editable on migration.
+	if _, err := clients.Attach(inbounds, record.Id, []int{other.Id}); err != nil {
+		t.Fatal(err)
+	}
+	setTestBandwidthAuthorityPeer(t, node.Id)
 	policy := model.ClientBandwidth{
 		ClientID: record.Id, TotalBitsPerSecond: 30_000_000,
 		NodeBitsPerSecond: map[string]int64{synthNodeGuid(node.Id): 30_000_000},
@@ -114,7 +118,7 @@ func TestClientWritesRequireVisionOnlyForManagedEncryptedVLESS(t *testing.T) {
 	if err := db.Create(&policy).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := clients.Attach(inbounds, record.Id, []int{managed.Id, ordinary.Id, other.Id}); err != nil {
+	if _, err := clients.Attach(inbounds, record.Id, []int{managed.Id, ordinary.Id}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := clients.Attach(inbounds, record.Id, []int{conflict.Id}); err == nil || !strings.Contains(err.Error(), "requires Vision enabled") {

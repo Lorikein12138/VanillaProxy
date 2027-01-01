@@ -121,6 +121,9 @@ func (s *ClientService) bulkAttachRecords(inboundSvc *InboundService, records []
 	}
 
 	uniqueIDs := uniqueInts(inboundIds)
+	if err := checkBandwidthDestinations(database.GetDB(), uniqueIDs); err != nil {
+		return result, false, err
+	}
 	if len(records) > 0 && !bandwidthClientWriteRequired() && allLocalNonTunnelInbounds(uniqueIDs) {
 		batchedResult, restart, err := s.bulkAttachBatchedNonTunnel(inboundSvc, records, emailsForFlow, flowsByEmail, uniqueIDs, result, bindings)
 		if !errors.Is(err, errFallbackSlowPath) {
@@ -1578,6 +1581,10 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		return result, nil, false, nil
 	}
 
+	if err := checkBandwidthDestinations(database.GetDB(), allInboundIDs); err != nil {
+		return result, nil, false, err
+	}
+
 	// Keep remote node creates on the per-inbound ordered dispatcher (#7314/#7308).
 	hasRemoteInbound := false
 	for _, batch := range chunkInts(allInboundIDs, sqlInChunk) {
@@ -1616,7 +1623,7 @@ func (s *ClientService) bulkCreate(inboundSvc *InboundService, payloads []Client
 		reused := make([]bool, len(prep))
 
 		const lookupChunk = 400
-		if txErr := runSerializedTx(func(tx *gorm.DB) error {
+		if txErr := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 			txClients := make([]model.Client, len(prep))
 			for idx := range prep {
 				txClients[idx] = prep[idx].client
@@ -2688,7 +2695,7 @@ func (s *ClientService) bulkSetEnableBatchedLocal(
 	var successEmails []string
 	nowMs := time.Now().UnixMilli()
 
-	txErr := runSerializedTx(func(tx *gorm.DB) error {
+	txErr := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		var (
 			inboundsByID map[int]*model.Inbound
 			idxMap       map[int]*fastSettingsIndex

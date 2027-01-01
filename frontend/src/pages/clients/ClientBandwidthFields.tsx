@@ -4,8 +4,9 @@ import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { ClientBandwidth, ClientBandwidthPolicy } from '@/api/queries/clientBandwidth';
-import { useNodesQuery, type NodeRecord } from '@/api/queries/useNodesQuery';
+import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import {
+  bandwidthNodeFields,
   bandwidthTotalMode,
   getBandwidthNodeKeys,
   retainedBandwidthNodeKeys,
@@ -23,23 +24,6 @@ function parseMbps(megabitsPerSecond: string) {
   const [whole, fraction = ''] = megabitsPerSecond.split('.');
   const bitsPerSecond = Number(`${whole}${fraction.padEnd(6, '0')}`);
   return Number.isSafeInteger(bitsPerSecond) ? bitsPerSecond : undefined;
-}
-
-// /nodes/list and /nodes/overview share the same tree. Match NodeList's
-// direct-parent grouping before selecting the nodes attached to this client.
-function indexBandwidthNodes(nodes: NodeRecord[]) {
-  const direct = new Map<string, number>();
-  nodes.forEach((node, index) => {
-    if (!node.transitive && node.guid && !direct.has(node.guid)) direct.set(node.guid, index);
-  });
-  const matched = new Map<string, { node: NodeRecord; rank: number; child: number }>();
-  nodes.forEach((node, index) => {
-    const rank = node.transitive ? (direct.get(node.parentGuid ?? '') ?? nodes.length) : index;
-    const entry = { node, rank, child: node.transitive ? index + 1 : 0 };
-    if (node.guid && !matched.has(`guid:${node.guid}`)) matched.set(`guid:${node.guid}`, entry);
-    if (!node.transitive) matched.set(`node:${node.id}`, entry);
-  });
-  return matched;
 }
 
 interface RateFieldProps {
@@ -94,6 +78,7 @@ interface Props {
   inbounds: InboundOption[];
   inboundIds: number[];
   originalInboundIds?: number[];
+  blockedNodeKeys?: string[];
   loading: boolean;
   disabled: boolean;
   onRetry: () => void;
@@ -105,6 +90,7 @@ export default function ClientBandwidthFields({
   inbounds,
   inboundIds,
   originalInboundIds,
+  blockedNodeKeys = [],
   loading,
   disabled,
   onRetry,
@@ -138,26 +124,7 @@ export default function ClientBandwidthFields({
   if (loadingNodes && !fetchedNodes && [...nodeKeys].some((key) => key !== 'local')) {
     return <Spin />;
   }
-  const index = indexBandwidthNodes(nodes);
-  const nodeField = (key: string) => {
-    const via = /^via:(\d+):(\d+)$/.exec(key);
-    const match = index.get(via ? `node:${via[1]}` : key);
-    const node = match?.node;
-    const nodeLabel =
-      key === 'local' ? t('pages.clients.bandwidth.local') : node?.name || node?.address;
-    const label = via
-      ? t('pages.clients.bandwidth.nodeVia', { id: via[2], name: nodeLabel || via[1] })
-      : nodeLabel || key;
-    return {
-      key,
-      label,
-      address: node?.address,
-      rank: match?.rank ?? nodes.length + 1,
-      child: via && match ? nodes.length + 1 : (match?.child ?? 0),
-    };
-  };
-  const orderedFields = (keys: string[]) =>
-    keys.map(nodeField).sort((a, b) => a.rank - b.rank || a.child - b.child);
+  const orderedFields = bandwidthNodeFields(nodes, t);
   const nodeFields = orderedFields([...nodeKeys]);
   const labels = new Set<string>();
   const duplicates = new Set<string>();
@@ -174,7 +141,10 @@ export default function ClientBandwidthFields({
   );
   const mode = bandwidthTotalMode(policy);
   const pending = policy.pending;
-  const uncovered = orderedFields(policy.unavailableNodeKeys ?? []).map(({ key, label, address }) =>
+  const blocked = blockedNodeKeys.length > 0;
+  const uncovered = orderedFields(
+    blocked ? blockedNodeKeys : (policy.unavailableNodeKeys ?? []),
+  ).map(({ key, label, address }) =>
     nodeFields.some((other) => other.key !== key && other.label === label)
       ? `${label} (${address || key})`
       : label,
@@ -189,7 +159,7 @@ export default function ClientBandwidthFields({
       {(warning || confirmation) && (
         <Alert
           showIcon
-          type={warning ? 'warning' : 'info'}
+          type={blocked ? 'error' : warning ? 'warning' : 'info'}
           title={warning || confirmation}
           description={warning && confirmation}
           action={

@@ -2,6 +2,7 @@ package bandwidthruntime
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,6 +97,28 @@ func (panel *PanelRuntime) HasBandwidthPeer(nodeKey string) bool {
 	return configured
 }
 
+// BandwidthPeerReady requires both authenticated policy and live lease traffic.
+func (panel *PanelRuntime) BandwidthPeerReady(key, instance string) bool {
+	if !panel.HasBandwidthPeer(key) || panel.poller == nil {
+		return false
+	}
+	a := panel.automaticPolicy
+	id := a.cfg.panelPeers[key]
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	ack := a.ack[id]
+	return instance != "" && ack.instance == instance && ack.current && !ack.degraded && panel.poller.leaseExchangeReady(id, instance, time.Now())
+}
+
+// ManagedNodeKeys returns the physical targets offered for client edits.
+// A nil slice preserves standalone panels without automatic distribution.
+func (panel *PanelRuntime) ManagedNodeKeys() []string {
+	if !panel.HasAutomaticBandwidthPolicy() {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(panel.automaticPolicy.cfg.panelPeers))
+}
+
 // ClientBandwidthPolicyAvailable checks the committed policy and membership
 // against acknowledged automatic enrollment.
 func (panel *PanelRuntime) ClientBandwidthPolicyAvailable(row BandwidthAccount) bool {
@@ -122,20 +145,27 @@ func (panel *PanelRuntime) ClientBandwidthPolicyReadiness(row BandwidthAccount) 
 		return false, false, nil
 	}
 	shared := row.Policy.TotalBitsPerSecond > 0
+	hasNodeCap := false
+	for key := range row.Attachments {
+		if row.Policy.NodeBitsPerSecond[key] > 0 {
+			hasNodeCap = true
+			break
+		}
+	}
 	var cappedPeers []string
 	for key, attach := range row.Attachments {
-		if !shared && row.Policy.NodeBitsPerSecond[key] == 0 {
+		if !shared && row.Policy.NodeBitsPerSecond[key] == 0 && hasNodeCap {
 			continue
 		}
 		peerID := automatic.cfg.panelPeers[key]
-		if !automatic.manages(peerID) || len(attach.Bindings) == 0 || attach.Unsupported {
+		if !automatic.covers(key, attach) {
 			unavailableNodeKeys = append(unavailableNodeKeys, key)
-		} else {
+		} else if shared || hasNodeCap {
 			cappedPeers = append(cappedPeers, peerID)
 		}
 	}
 	slices.Sort(unavailableNodeKeys)
-	nodeOnly := !shared && len(cappedPeers)+len(unavailableNodeKeys) > 0
+	nodeOnly := !shared && hasNodeCap
 	automatic.mu.RLock()
 	defer automatic.mu.RUnlock()
 	ready := automatic.desired != nil && automatic.confirmed(row.ID, plan, !nodeOnly)
@@ -149,7 +179,7 @@ func (panel *PanelRuntime) ClientBandwidthPolicyReadiness(row BandwidthAccount) 
 		for _, peerID := range cappedPeers {
 			ack := automatic.ack[peerID]
 			if _, live := ack.readyEmails[row.Email]; !ack.current || !live ||
-				(panel.poller != nil && !panel.poller.leaseExchangeReady(peerID, now)) {
+				(panel.poller != nil && !panel.poller.leaseExchangeReady(peerID, ack.instance, now)) {
 				return false, true, unavailableNodeKeys
 			}
 		}

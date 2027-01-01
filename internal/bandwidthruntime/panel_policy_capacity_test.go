@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthipc"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
 func capacityTestAccount(id int, rate int64) BandwidthAccount {
@@ -64,8 +66,12 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 		return live, nil
 	})
 	mux := http.NewServeMux()
-	mux.Handle("/a/exchange", node.Handler())
+	mux.HandleFunc("/a/exchange", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(wirecodec.InstanceHeader, "enrolled-process")
+		node.Handler().ServeHTTP(w, r)
+	})
 	mux.HandleFunc("/a/policy", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(wirecodec.InstanceHeader, "enrolled-process")
 		posts.Add(1)
 		if acknowledgeFail.Load() {
 			// Simulate a leaf applying the candidate when its ACK is lost.
@@ -113,6 +119,25 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	panel := &PanelRuntime{automaticPolicy: auto, poller: root}
+	if panel.BandwidthPeerReady(firstBandwidthKey, "enrolled-process") {
+		t.Fatal("an endpoint without a policy acknowledgement passed admission")
+	}
+	poll()
+	if !panel.BandwidthPeerReady(firstBandwidthKey, "enrolled-process") {
+		t.Fatal("a live authenticated exchange did not admit its node")
+	}
+	if panel.BandwidthPeerReady(firstBandwidthKey, "another-panel") {
+		t.Fatal("policy acknowledgement from a different process passed admission")
+	}
+	auto.mu.Lock()
+	restarted := auto.ack[nodeA]
+	restarted.instance = "restarted"
+	auto.ack[nodeA] = restarted
+	auto.mu.Unlock()
+	if panel.BandwidthPeerReady(firstBandwidthKey, "restarted") {
+		t.Fatal("a restarted node reused the previous process lease exchange")
+	}
 	poll()
 	permit := (testBandwidthPeer{id: nodeA, node: node, ipc: ipc}).startPermit(t, ctx, stableID)
 	poll()
@@ -144,6 +169,9 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 	}
 	if _, allowed := lookup("vless", reader.rows[2].Email, reader.rows[2].Email); allowed {
 		t.Fatal("new unrestricted account entered the degraded policy")
+	}
+	if panel.BandwidthPeerReady(firstBandwidthKey, "enrolled-process") {
+		t.Fatal("degraded policy admitted a new node")
 	}
 	if _, exists := auto.capacity[nodeA]; !exists {
 		t.Fatal("successful fallback lost the independent capacity diagnostic")
@@ -187,6 +215,48 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 	}
 	if _, allowed := leaf.AutomaticAccountLookup()("vless", reader.rows[1].Email, reader.rows[1].Email); !allowed {
 		t.Fatal("recovery did not publish the changed account")
+	}
+}
+
+func TestBandwidthWriteCannotIntroduceUncoveredCap(t *testing.T) {
+	cfg := automaticTestPanel("https://example.test")
+	auto, err := startAutomaticAuthority(cfg, &testBandwidthInventory{}, &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel := &PanelRuntime{automaticPolicy: auto}
+	row := capacityTestAccount(11, 0)
+	const missing = "node:8"
+	attachment := row.Attachments[firstBandwidthKey]
+	row.Attachments[missing] = attachment
+	if err := panel.ValidateBandwidthCoverage(nil, []BandwidthAccount{row}); err == nil {
+		t.Fatal("an unpaired node was admitted while the account was unlimited")
+	}
+	existing := row
+	row.Policy.NodeBitsPerSecond = map[string]int64{firstBandwidthKey: 100_000_000}
+	if err := panel.ValidateBandwidthCoverage([]BandwidthAccount{existing}, []BandwidthAccount{row}); err != nil {
+		t.Fatalf("independent cap on supported node: %v", err)
+	}
+	additional := capacityTestAccount(11, 0)
+	additional.Attachments[missing] = BandwidthAttachment{Bindings: attachment.Bindings, InboundIDs: []int{72}}
+	if err := panel.ValidateBandwidthCoverage([]BandwidthAccount{existing}, []BandwidthAccount{additional}); err == nil {
+		t.Fatal("a second inbound reused an uncovered credential")
+	}
+	limited := row
+	limited.Policy.TotalBitsPerSecond = 120_000_000
+	if err := panel.ValidateBandwidthCoverage([]BandwidthAccount{row}, []BandwidthAccount{limited}); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("shared limit silently excluded an attached node: %v", err)
+	}
+	if err := panel.ValidateBandwidthCoverage([]BandwidthAccount{limited}, []BandwidthAccount{row}); err != nil {
+		t.Fatalf("repair must stay possible: %v", err)
+	}
+	covered := capacityTestAccount(11, 120_000_000)
+	if err := panel.ValidateBandwidthCoverage([]BandwidthAccount{covered}, []BandwidthAccount{limited}); err == nil {
+		t.Fatal("new unmanaged inbound bypassed the existing shared limit")
+	}
+	covered.Attachments[firstBandwidthKey] = BandwidthAttachment{Unsupported: true}
+	if err := panel.ValidateBandwidthCoverage(nil, []BandwidthAccount{covered}); err == nil {
+		t.Fatal("an unsupported protocol was admitted under a cap")
 	}
 }
 

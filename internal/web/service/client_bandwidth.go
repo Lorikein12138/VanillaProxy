@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/amneziawg"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
@@ -70,6 +72,7 @@ func (node bandwidthInboundNode) bandwidthNodeKey() string {
 type ClientBandwidthService struct{}
 
 type ClientBandwidthSettings struct {
+	ManagedNodeKeys     []string `json:"managedNodeKeys,omitempty"`
 	Available           bool     `json:"available"`
 	AccountNodeKeys     []string `json:"accountNodeKeys,omitempty"`
 	ProxyNodeKeys       []string `json:"proxyNodeKeys"`
@@ -338,6 +341,9 @@ func (row bandwidthInventoryRow) inboundCredentials() bandwidthInboundCredential
 func (row bandwidthInventoryRow) addBandwidthAttachment(attachments map[string]bandwidthruntime.BandwidthAttachment, inbound bandwidthInboundCredentials) {
 	key := row.InboundNode.bandwidthNodeKey()
 	attachment := attachments[key]
+	if row.InboundID != nil {
+		attachment.InboundIDs = append(attachment.InboundIDs, *row.InboundID)
+	}
 	protocol := string(row.InboundNode.Protocol)
 	remote := inbound.remoteClients[row.Email]
 	var credential string
@@ -461,6 +467,7 @@ func clientBandwidthSettings(panel *bandwidthruntime.PanelRuntime, account bandw
 	slices.Sort(unavailableNodeKeys)
 	account.Policy.TotalMode = account.Policy.Mode()
 	return ClientBandwidthSettings{
+		ManagedNodeKeys:       panel.ManagedNodeKeys(),
 		Available:             available,
 		ClientBandwidthPolicy: account.Policy,
 		AccountNodeKeys:       slices.Sorted(maps.Keys(associated)),
@@ -492,6 +499,15 @@ func (ClientBandwidthService) Save(ctx context.Context, panel *bandwidthruntime.
 			return err
 		}
 		maps.Copy(associated, linkedProxy)
+		for key := range associated {
+			// Disabled clients and inbounds have no live credentials in the
+			// inventory. Their saved caps still need a registered destination.
+			if panel.HasAutomaticBandwidthPolicy() && !panel.HasBandwidthPeer(key) &&
+				((policy.TotalBitsPerSecond > 0 && policy.TotalBitsPerSecond != account.Policy.TotalBitsPerSecond) ||
+					(policy.NodeBitsPerSecond[key] > 0 && policy.NodeBitsPerSecond[key] != account.Policy.NodeBitsPerSecond[key])) {
+				return fmt.Errorf("bandwidth cannot be enforced on %s: enroll the node before setting a cap", key)
+			}
+		}
 		for key := range policy.NodeBitsPerSecond {
 			if _, ok := associated[key]; !ok {
 				return errors.New("bandwidth node is not attached to this client")
@@ -565,13 +581,16 @@ type clientBandwidthCreation struct {
 
 func prepareClientBandwidthCreation(db *gorm.DB, client model.Client, ids []int, policy *bandwidthruntime.ClientBandwidthPolicy) (*clientBandwidthCreation, error) {
 	if policy == nil {
-		return nil, nil
+		return nil, checkBandwidthDestinations(db, ids)
 	}
 	if err := validateClientBandwidth(*policy); err != nil {
 		return nil, err
 	}
 	nodes, err := bandwidthNodesForInbounds(db, ids)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateBandwidthDestinations(clientBandwidthAuthority.Load(), nodes, ids); err != nil {
 		return nil, err
 	}
 	associated := make(map[string]struct{}, len(nodes))
@@ -594,6 +613,57 @@ func prepareClientBandwidthCreation(db *gorm.DB, client model.Client, ids []int,
 		}
 	}
 	return creation, nil
+}
+
+// Preflight the entire selection before creation or attachment can fan out
+// into independently committed inbound writes. Recheck actual links in the
+// transaction because a node or its credentials can change during dispatch.
+func checkBandwidthDestinations(db *gorm.DB, ids []int) error {
+	panel := clientBandwidthAuthority.Load()
+	if !panel.HasAutomaticBandwidthPolicy() {
+		return nil
+	}
+	nodes, err := bandwidthNodesForInbounds(db, ids)
+	if err != nil {
+		return err
+	}
+	return validateBandwidthDestinations(panel, nodes, ids)
+}
+
+func validateBandwidthDestinations(panel *bandwidthruntime.PanelRuntime, nodes map[int]string, ids []int) error {
+	if !panel.HasAutomaticBandwidthPolicy() {
+		return nil
+	}
+	for _, id := range ids {
+		key := nodes[id]
+		if key == "" {
+			continue
+		}
+		if !panel.HasBandwidthPeer(key) {
+			return fmt.Errorf("inbound %d cannot enforce bandwidth on %s: enroll the node before attaching clients", id, key)
+		}
+		if err := verifyBandwidthProcess(panel, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A live panel heartbeat can also expose a stale peer mapping after a
+// replacement. Never attach through another panel's successful exchange.
+func verifyBandwidthProcess(panel *bandwidthruntime.PanelRuntime, key string) error {
+	text, direct := strings.CutPrefix(key, "node:")
+	if !direct {
+		return nil
+	}
+	id, err := strconv.Atoi(text)
+	if err != nil {
+		return err
+	}
+	if instance := nodeInstances.current(id, time.Now()); instance != "" && !panel.BandwidthPeerReady(key, instance) {
+		return fmt.Errorf("waiting for authenticated bandwidth policy and lease confirmation from %s", key)
+	}
+	return nil
 }
 
 func bandwidthNodesForInbounds(db *gorm.DB, ids []int) (map[int]string, error) {

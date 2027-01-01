@@ -37,6 +37,7 @@ import { useRawHostsQuery } from '@/api/queries/useRawHostsQuery';
 import {
   useClientBandwidthQuery,
   saveClientBandwidth,
+  type ClientBandwidth,
   type ClientBandwidthPolicy,
 } from '@/api/queries/clientBandwidth';
 import { parseOutboundLink } from '@/api/outboundLink';
@@ -59,7 +60,11 @@ import type {
 import { useFail2banStatusQuery, getLimitIpNotice } from '@/api/queries/useFail2banStatusQuery';
 import ClientRenewalFields from './ClientRenewalFields';
 import ClientBandwidthFields from './ClientBandwidthFields';
-import { defaultBandwidth, prepareBandwidthPolicy } from '@/lib/clients/bandwidth';
+import {
+  defaultBandwidth,
+  prepareBandwidthPolicy,
+  unmanagedBandwidthNodes,
+} from '@/lib/clients/bandwidth';
 import { ClientFormSchema, ClientCreateFormSchema, type ClientFormValues } from '@/schemas/client';
 import './ClientFormModal.css';
 
@@ -133,6 +138,7 @@ interface ClientFormModalProps {
     meta: SaveMetaEdit | SaveMetaCreate,
   ) => Promise<ApiMsg | null>;
   resetTraffic?: (client: ClientRecord) => Promise<ApiMsg | null>;
+  onBandwidthSaved?: (email: string, saved?: ClientBandwidth) => void;
   onOpenChange: (open: boolean) => void;
 }
 
@@ -302,6 +308,7 @@ export default function ClientFormModal({
   groups = [],
   save,
   resetTraffic,
+  onBandwidthSaved,
   onOpenChange,
 }: ClientFormModalProps) {
   const { t } = useTranslation();
@@ -338,8 +345,14 @@ export default function ClientFormModal({
   const clientEmail = client?.email ?? '';
   const bandwidth = useClientBandwidthQuery(
     clientEmail,
-    open && isEdit && activeTab === 'bandwidth' && !bandwidthDraft,
+    open && isEdit && !submitting && activeTab === 'bandwidth',
   );
+  // Never seed an edit from another session's cached policy. Once editing,
+  // refresh readiness independently of the draft, even across transient errors.
+  const currentBandwidth =
+    bandwidthDraft || (bandwidth.isFetchedAfterMount && !bandwidth.isError)
+      ? bandwidth.data
+      : undefined;
   const [resetting, setResetting] = useState(false);
   const [clientIps, setClientIps] = useState<ClientIpInfo[]>([]);
   const [ipsLoading, setIpsLoading] = useState(false);
@@ -767,18 +780,8 @@ export default function ClientFormModal({
     if (!msg.success) {
       setActiveTab('bandwidth');
       messageApi.error(msg.msg || t('pages.clients.bandwidth.saveError'));
-    } else if (msg.saved) {
-      const uncovered = msg.saved.unavailableNodeKeys?.length;
-      const pending = msg.saved.pending && t('pages.clients.bandwidth.pending');
-      if (uncovered) {
-        messageApi.warning(
-          [t('pages.clients.bandwidth.savedIncomplete'), pending].filter(Boolean).join(' '),
-        );
-      } else if (pending) {
-        messageApi.info(pending);
-      } else if (!msg.saved.available) {
-        messageApi.warning(t('pages.clients.bandwidth.unavailable'));
-      }
+    } else {
+      onBandwidthSaved?.(email, msg.saved);
     }
     return msg.success;
   }
@@ -842,11 +845,40 @@ export default function ClientFormModal({
       setActiveTab('links');
       return;
     }
+    const selected = values.inboundIds ?? [];
+    const originalIds = savedEdit.current?.inboundIds ?? attachedIds;
+    const original = new Set(originalIds);
+    const next = new Set(selected);
+    const attach = [...next].filter((id) => !original.has(id));
+    const detach = [...original].filter((id) => !next.has(id));
+    let baseline = currentBandwidth;
+    if (isEdit && attach.length && !baseline) {
+      setSubmitting(true);
+      try {
+        const result = await bandwidth.refetch();
+        if (!result.isSuccess) {
+          setActiveTab('bandwidth');
+          messageApi.error(t('pages.clients.bandwidth.loadError'));
+          return;
+        }
+        baseline = result.data;
+      } finally {
+        setSubmitting(false);
+      }
+    }
+    if (
+      isEdit &&
+      unmanagedBandwidthNodes(baseline, bandwidthDraft, inbounds, selected, originalIds).length
+    ) {
+      setActiveTab('bandwidth');
+      messageApi.error(t('pages.clients.bandwidth.saveError'));
+      return;
+    }
     const { policy: bandwidthPolicy, error } = prepareBandwidthPolicy(
       bandwidthDraft,
-      bandwidth.data,
+      baseline,
       inbounds,
-      values.inboundIds ?? [],
+      selected,
       isEdit ? attachedIds : undefined,
     );
     if (error) {
@@ -927,8 +959,9 @@ export default function ClientFormModal({
       : values.expiryDate || 0;
     const originalBytes = (isEdit ? client : cloneOf)?.totalGB ?? null;
     const totalBytes = resolveTotalBytes(originalBytes, values.totalGB);
+    const editedEmail = values.email.trim();
     const clientPayload: Record<string, unknown> = {
-      email: values.email.trim(),
+      email: editedEmail,
       subId: values.subId,
       id: values.uuid,
       uuid: values.uuid,
@@ -1033,23 +1066,20 @@ export default function ClientFormModal({
     try {
       let msg;
       if (isEdit && client) {
-        const editedEmail = values.email.trim();
-        const editedInboundIds = values.inboundIds || [];
-        const signature = JSON.stringify([clientPayload, editedInboundIds, externalLinks]);
+        const signature = JSON.stringify([clientPayload, selected, externalLinks]);
         if (signature !== savedEdit.current?.signature) {
-          const original = new Set(savedEdit.current?.inboundIds ?? attachedIds);
-          const next = new Set(editedInboundIds);
           msg = await save(clientPayload, {
             isEdit: true,
             email: savedEdit.current?.email ?? client.email,
-            attach: [...next].filter((id) => !original.has(id)),
-            detach: [...original].filter((id) => !next.has(id)),
+            attach,
+            detach,
             externalLinks,
           });
           if (!msg?.success) return;
-          savedEdit.current = { email: editedEmail, inboundIds: editedInboundIds, signature };
+          savedEdit.current = { email: editedEmail, inboundIds: selected, signature };
         }
         if (bandwidthPolicy && !(await submitBandwidth(editedEmail, bandwidthPolicy))) return;
+        if (!bandwidthPolicy && (attach.length || detach.length)) onBandwidthSaved?.(editedEmail);
         close();
       } else {
         msg = await save(
@@ -1058,9 +1088,17 @@ export default function ClientFormModal({
             inboundIds: values.inboundIds,
             ...(bandwidthPolicy ? { bandwidth: bandwidthPolicy } : {}),
           },
-          { isEdit: false, email: clientPayload.email as string, externalLinks },
+          { isEdit: false, email: editedEmail, externalLinks },
         );
-        if (msg?.success) close();
+        if (!msg?.success) return;
+        if (
+          bandwidthPolicy &&
+          (bandwidthPolicy.totalBitsPerSecond > 0 ||
+            Object.values(bandwidthPolicy.nodeBitsPerSecond).some((rate) => rate > 0))
+        ) {
+          onBandwidthSaved?.(editedEmail);
+        }
+        close();
       }
     } finally {
       setSubmitting(false);
@@ -1770,17 +1808,24 @@ export default function ClientFormModal({
                           <ClientBandwidthFields
                             policy={
                               isEdit
-                                ? bandwidth.data && { ...bandwidth.data, ...bandwidthDraft }
+                                ? currentBandwidth && { ...currentBandwidth, ...bandwidthDraft }
                                 : { available: true, ...defaultBandwidth, ...bandwidthDraft }
                             }
                             inbounds={inbounds}
                             inboundIds={inboundIds || []}
                             originalInboundIds={isEdit ? attachedIds : undefined}
-                            loading={isEdit && (bandwidth.isFetching || !bandwidth.isFetched)}
+                            blockedNodeKeys={unmanagedBandwidthNodes(
+                              currentBandwidth,
+                              bandwidthDraft,
+                              inbounds,
+                              inboundIds || [],
+                              attachedIds,
+                            )}
+                            loading={isEdit && bandwidth.isFetching}
                             disabled={
                               submitting ||
                               checkingLinks ||
-                              (bandwidth.isFetching && !bandwidthDraft)
+                              (bandwidth.isLoading && !bandwidthDraft)
                             }
                             onRetry={async () => {
                               const result = await bandwidth.refetch();
