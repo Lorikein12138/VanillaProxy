@@ -8,7 +8,7 @@ import type { NodeRecord } from '@/api/queries/useNodesQuery';
 import { bandwidthNodeFields } from '@/lib/clients/bandwidth';
 
 // Keep tracking a save when the dialog closes or a different client is opened.
-export function useBandwidthConfirmation(message: MessageInstance, nodes: NodeRecord[]) {
+export function useBandwidthConfirmation(messageApi: MessageInstance, nodes: NodeRecord[]) {
   const { t } = useTranslation();
   const cache = useQueryClient();
   const active = useRef(new Map<string, () => void>());
@@ -45,7 +45,7 @@ export function useBandwidthConfirmation(message: MessageInstance, nodes: NodeRe
       const status = policy
         ? [warning, pending].filter(Boolean).join(' ') || t('pages.nodes.routing.state.synced')
         : t('pages.clients.bandwidth.loadError');
-      message.open({
+      messageApi.open({
         key,
         type: warning || !policy ? 'warning' : pending ? 'info' : 'success',
         content: `${email} · ${t('pages.clients.bandwidth.tab')} · ${status}`,
