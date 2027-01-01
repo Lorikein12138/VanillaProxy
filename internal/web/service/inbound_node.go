@@ -126,6 +126,7 @@ func (s *InboundService) ReconcileNode(ctx context.Context, rt *runtime.Remote, 
 	dbGen := turn.generation
 	err := s.reconcileNode(ctx, rt, n, dbGen, nil)
 	if err == nil {
+		clientBandwidthAuthority.Load().RequestPolicyRefresh()
 		rearmDeferredNodeDepletion(ctx, nodeID, dbGen)
 	}
 	return err
@@ -3166,6 +3167,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 		return false, nodeAccountingCommitError(db.Name(), err)
 	}
 	committed = true
+	capacityGuard.committed()
 	verdicts.commit()
 	if oversizeTags != nil {
 		logOversizeNodeInbounds(nodeID, oversizeTags)

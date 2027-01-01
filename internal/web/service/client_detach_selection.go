@@ -208,7 +208,7 @@ func (s *ClientService) ApplyDetachPlan(ctx context.Context, p *DetachPlan, prog
 	result := &DetachSelectionResult{}
 	var previous, inbound model.Inbound
 	var detachedEmails []string
-	err := runSerializedTx(func(tx *gorm.DB) error {
+	err := runBandwidthCapacityTx(clientBandwidthAuthority.Load(), func(tx *gorm.DB) error {
 		if p.generation != database.ConnectionGeneration() || (p.scope != nil && !p.scope.matches(p.inboundID)) {
 			return errors.New("client detachment selection expired")
 		}

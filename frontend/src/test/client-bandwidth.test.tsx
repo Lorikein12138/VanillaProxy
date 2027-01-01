@@ -1,11 +1,15 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { message } from 'antd';
+import { useState, type ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { keys } from '@/api/queryKeys';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { AntdRootConfig } from '@/i18n/AntdRootConfig';
 import ClientFormModal from '@/pages/clients/ClientFormModal';
 import ClientBandwidthFields from '@/pages/clients/ClientBandwidthFields';
+import { useBandwidthConfirmation } from '@/pages/clients/useBandwidthConfirmation';
 import type { InboundOption } from '@/schemas/client';
 import { HttpUtil, Msg } from '@/utils';
 import { makeTestQueryClient, renderWithProviders } from './test-utils';
@@ -57,11 +61,31 @@ function mockClientPosts(savePolicy: Msg | (() => Promise<Msg>) = new Msg(true))
   });
 }
 
+function ClientFormWithConfirmation(props: ComponentProps<typeof ClientFormModal>) {
+  const [api, holder] = message.useMessage();
+  const confirm = useBandwidthConfirmation(api, []);
+  const [open, setOpen] = useState(props.open);
+  return (
+    <>
+      {holder}
+      <ClientFormModal
+        {...props}
+        open={open}
+        onBandwidthSaved={confirm}
+        onOpenChange={(next) => {
+          setOpen(next);
+          props.onOpenChange(next);
+        }}
+      />
+    </>
+  );
+}
+
 function renderEdit(attachedIds = [1, 2, 3, 4, 5, 8], inboundOptions?: InboundOption[]) {
   const save = vi.fn().mockResolvedValue({ success: true });
   const close = vi.fn();
   renderWithProviders(
-    <ClientFormModal
+    <ClientFormWithConfirmation
       open
       mode="edit"
       client={client}
@@ -100,7 +124,7 @@ function renderCreate() {
   const save = vi.fn().mockResolvedValue({ success: true });
   const close = vi.fn();
   renderWithProviders(
-    <ClientFormModal
+    <ClientFormWithConfirmation
       open
       mode="add"
       client={null}
@@ -233,33 +257,44 @@ describe('client bandwidth policy', () => {
     );
   });
 
-  it('sends the new client and its bandwidth policy in a single save', async () => {
-    const get = vi.spyOn(HttpUtil, 'get').mockResolvedValue(new Msg(false));
+  it.each([
+    [8, 3],
+    [8, 0],
+    [0, 3],
+  ])('creates the client once and confirms total %i and node %i', async (total, node) => {
+    const bandwidth = {
+      totalMode: total ? 'limited' : 'unlimited',
+      totalBitsPerSecond: total * 1_000_000,
+      nodeBitsPerSecond: node ? { 'node:10': node * 1_000_000 } : {},
+    };
+    const get = vi
+      .spyOn(HttpUtil, 'get')
+      .mockImplementation(async (path) =>
+        path === bandwidthPath(client.email)
+          ? new Msg(true, '', { ...bandwidth, available: true })
+          : new Msg(false),
+      );
     const post = mockClientPosts();
     const { save, close } = renderCreate();
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
-    editRate(await customTotal(), '8');
-    editRate(screen.getByRole('spinbutton', { name: 'CN2GIA' }), '3');
+    if (total) editRate(await customTotal(), String(total));
+    if (node) editRate(await screen.findByRole('spinbutton', { name: 'CN2GIA' }), String(node));
+    expect(get.mock.calls.some(([path]) => path.endsWith('/bandwidth'))).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(save).toHaveBeenCalledTimes(1);
     expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({
-        inboundIds: [1, 2],
-        bandwidth: {
-          totalMode: 'limited',
-          totalBitsPerSecond: 8_000_000,
-          nodeBitsPerSecond: { 'node:10': 3_000_000 },
-        },
-      }),
+      expect.objectContaining({ inboundIds: [1, 2], bandwidth }),
       expect.objectContaining({ email: client.email, isEdit: false }),
     );
-    expect(get.mock.calls.some(([path]) => path.endsWith('/bandwidth'))).toBe(false);
+    await screen.findByText(/In sync/);
+    expect(get.mock.calls.filter(([path]) => path === bandwidthPath(client.email))).toHaveLength(1);
     expect(post.mock.calls.some(([path]) => path.endsWith('/bandwidth'))).toBe(false);
   });
 
   it('sends explicit unlimited when a retry clears the initial cap', async () => {
     const { save, close } = renderCreate();
-    save.mockResolvedValue({ success: false });
+    save.mockResolvedValueOnce({ success: false });
     fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
     const total = await customTotal();
     editRate(total, '100');
@@ -270,6 +305,10 @@ describe('client bandwidth policy', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'No total cap' }));
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    expect(vi.mocked(HttpUtil.get).mock.calls.some(([path]) => path.endsWith('/bandwidth'))).toBe(
+      false,
+    );
     expect(save.mock.calls[1][0]).toHaveProperty('bandwidth', {
       totalMode: 'unlimited',
       totalBitsPerSecond: 0,
@@ -335,6 +374,96 @@ describe('client bandwidth policy', () => {
     );
   });
 
+  it('follows the node acknowledgement automatically while preserving an edited rate', async () => {
+    let pending = true;
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
+      path === bandwidthPath(client.email)
+        ? new Msg(true, '', { ...policy, pending, available: !pending })
+        : new Msg(false),
+    );
+    renderEdit();
+    fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+    const total = await customTotal();
+    editRate(total, '9');
+    const notice = /Waiting for node synchronization/;
+    expect(screen.getByText(notice)).toBeTruthy();
+    pending = false;
+    await waitFor(() => expect(screen.queryByText(notice)).toBeNull(), { timeout: 3500 });
+    const draft = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Total bandwidth cap' });
+    expect(Number(draft.value)).toBe(9);
+  });
+
+  it('confirms attachment-only changes without opening the bandwidth tab', async () => {
+    let reads = 0;
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) => {
+      if (path !== bandwidthPath(client.email)) return new Msg(false);
+      reads++;
+      return new Msg(true, '', { ...policy, available: reads !== 2, pending: reads === 2 });
+    });
+    const { close } = renderEdit(
+      [1],
+      [
+        { id: 1, protocol: 'vless', enable: true, bandwidthNodeKey: 'node:10' },
+        { id: 2, protocol: 'vless', enable: true, bandwidthNodeKey: 'node:20' },
+      ],
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+    await screen.findByText(/Waiting for node synchronization/);
+    await screen.findByText(/In sync/, {}, { timeout: 3500 });
+    expect(reads).toBe(3);
+  });
+
+  it('blocks new inbounds on an unmanaged node even if it was already attached', async () => {
+    vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
+      path === bandwidthPath(client.email)
+        ? new Msg(true, '', { ...policy, managedNodeKeys: ['node:10'] })
+        : new Msg(false),
+    );
+    const { save } = renderEdit(
+      [1],
+      [
+        { id: 1, protocol: 'vless', enable: true, bandwidthNodeKey: 'node:20' },
+        { id: 2, protocol: 'vless', enable: true, bandwidthNodeKey: 'node:20' },
+      ],
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText(/Saved policy does not cover these nodes: Reattached node/);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it.each(['total', 'node'])(
+    'rejects a positive %s cap before saving client details',
+    async (kind) => {
+      vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
+        path === bandwidthPath(client.email)
+          ? new Msg(true, '', { ...policy, managedNodeKeys: ['node:10'], nodeBitsPerSecond: {} })
+          : new Msg(false),
+      );
+      const post = mockClientPosts();
+      const { save } = renderEdit(
+        [1],
+        [{ id: 1, protocol: 'vless', enable: true, bandwidthNodeKey: 'node:20' }],
+      );
+      fireEvent.change(screen.getByLabelText('Email'), {
+        target: { value: 'changed@example.com' },
+      });
+      fireEvent.click(screen.getByRole('tab', { name: 'Bandwidth' }));
+      const rate =
+        kind === 'total'
+          ? await customTotal()
+          : await screen.findByRole('spinbutton', { name: 'Reattached node' });
+      editRate(rate, '9');
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await screen.findByText('Could not save the bandwidth policy.');
+      await screen.findByText(/Saved policy does not cover these nodes: Reattached node/);
+      expect(save).not.toHaveBeenCalled();
+      expect(post.mock.calls.some(([path]) => path.endsWith('/bandwidth'))).toBe(false);
+    },
+  );
+
   it('refreshes saved coverage and confirmation without replacing the bandwidth draft', async () => {
     const saved = {
       ...policy,
@@ -386,8 +515,9 @@ describe('client bandwidth policy', () => {
     editRate(await customTotal(), '9');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(close).toHaveBeenCalledWith(false));
-    await screen.findByText(/Saved bandwidth policy does not cover all nodes/);
-    expect(screen.getByText(/Waiting for node synchronization/)).toBeTruthy();
+    await screen.findByText(
+      /Saved policy does not cover these nodes: Local panel.*Waiting for node synchronization/,
+    );
   });
 
   it('saves the local cap for a client linked only through a proxy account', async () => {
@@ -500,6 +630,10 @@ describe('client bandwidth policy', () => {
     });
     mockClientPosts(new Msg(false));
     const queryClient = makeTestQueryClient();
+    queryClient.setQueryData(keys.clients.bandwidth(client.email), {
+      ...policy,
+      totalBitsPerSecond: 99_000_000,
+    });
     const tree = (open: boolean, record: typeof client) => (
       <QueryClientProvider client={queryClient}>
         <AntdRootConfig>
@@ -524,6 +658,7 @@ describe('client bandwidth policy', () => {
 
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: editEmail } });
     fireEvent.click(bandwidthTab());
+    expect(Number((await total()).value)).toBe(2);
     editRate(await total(), '9');
     rerender(tree(true, { ...client }));
     expect(Number((await total()).value)).toBe(9);

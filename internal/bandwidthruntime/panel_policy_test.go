@@ -160,17 +160,17 @@ func TestNodeOnlyBandwidthStatusIgnoresUncappedUnmanagedAttachment(t *testing.T)
 		peers:     map[string]*rootPeer{nodeA: peer},
 	}
 	fresh := time.Now()
-	peer.lastLeaseExchange.Store(&fresh)
+	peer.lastLeaseExchange.Store(&leaseExchangeReceipt{at: fresh})
 	if available, pending := panel.ClientBandwidthPolicyStatus(row); available || !pending {
 		t.Errorf("warming lease authority: available=%t pending=%t, want false/true", available, pending)
 	}
 	authorityTime = authorityTime.Add(bandwidthlease.Retention)
 	expired := time.Now().Add(-bandwidthlease.Lifetime)
-	peer.lastLeaseExchange.Store(&expired)
+	peer.lastLeaseExchange.Store(&leaseExchangeReceipt{at: expired})
 	if available, pending := panel.ClientBandwidthPolicyStatus(row); available || !pending {
 		t.Errorf("expired lease exchange: available=%t pending=%t, want false/true", available, pending)
 	}
-	peer.lastLeaseExchange.Store(&fresh)
+	peer.lastLeaseExchange.Store(&leaseExchangeReceipt{at: fresh})
 	if available, pending := panel.ClientBandwidthPolicyStatus(row); !available || pending {
 		t.Errorf("recovered lease exchange: available=%t pending=%t, want true/false", available, pending)
 	}
@@ -193,5 +193,44 @@ func TestNodeOnlyBandwidthStatusIgnoresUncappedUnmanagedAttachment(t *testing.T)
 	}
 	if available, pending, unavailable := panel.ClientBandwidthPolicyReadiness(row); available || pending || !slices.Equal(unavailable, []string{uncapped}) {
 		t.Errorf("after healthy peer acknowledgement: available=%t pending=%t unavailable=%v", available, pending, unavailable)
+	}
+}
+
+func TestPolicyRefreshCoalescesWithoutLosingChangesDuringPublish(t *testing.T) {
+	p := &Poller{peers: map[string]*rootPeer{
+		nodeA: {refresh: make(chan struct{}, 1)},
+		nodeB: {refresh: make(chan struct{}, 1)},
+	}}
+	panel := &PanelRuntime{poller: p}
+	for range 100 {
+		panel.RequestPolicyRefresh()
+	}
+	for id, peer := range p.peers {
+		if len(peer.refresh) != 1 {
+			t.Fatalf("peer %s missed a commit or queued duplicates", id)
+		}
+		<-peer.refresh
+	}
+	panel.RequestPolicyRefresh()
+	for id, peer := range p.peers {
+		if len(peer.refresh) != 1 {
+			t.Fatalf("peer %s lost the next publication", id)
+		}
+	}
+}
+
+func TestUnlimitedPolicyReportsMissingCoverageByPhysicalNode(t *testing.T) {
+	auto := &automaticAuthority{
+		cfg:       &PanelConfig{panelPeers: map[string]string{firstBandwidthKey: nodeA}},
+		endpoints: map[string]string{nodeA: "unused"},
+	}
+	panel := &PanelRuntime{automaticPolicy: auto}
+	attach := testBandwidthAttachment("vless", bandwidthexchange.CredentialFingerprint("vless", "credential"))
+	row := BandwidthAccount{
+		ID: 22, Email: "coverage@example.test",
+		Attachments: map[string]BandwidthAttachment{firstBandwidthKey: attach, "node:8": attach},
+	}
+	if _, _, missing := panel.ClientBandwidthPolicyReadiness(row); !slices.Equal(missing, []string{"node:8"}) {
+		t.Fatalf("unlimited membership lost peer coverage: %v", missing)
 	}
 }

@@ -313,6 +313,21 @@ func StartPanelRuntimeWithPolicy(cfg *PanelConfig, reader BandwidthInventoryRead
 	return panel, nil
 }
 
+// RequestPolicyRefresh schedules a fresh committed inventory read on each peer.
+// A commit during an exchange leaves one follow-up queued. The regular tick
+// still repairs missed events and drives lease renewals.
+func (panel *PanelRuntime) RequestPolicyRefresh() {
+	if panel == nil || panel.poller == nil {
+		return
+	}
+	for _, peer := range panel.poller.peers {
+		select {
+		case peer.refresh <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // Node returns the configured local lease node, if enabled.
 func (panel *PanelRuntime) Node() *Node {
 	if panel == nil {

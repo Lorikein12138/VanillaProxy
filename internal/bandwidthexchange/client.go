@@ -10,6 +10,7 @@ import (
 	"net/url"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
 // Target binds a configured endpoint and its verified TLS identity to a
@@ -51,11 +52,18 @@ func Exchange(ctx context.Context, client *http.Client, target Target, grants []
 // ExchangeWithApplied also returns the exact grants the verified node reports
 // applying. Both demands and receipts are withheld if response validation fails.
 func ExchangeWithApplied(ctx context.Context, client *http.Client, target Target, grants []bandwidthlease.Grant) ([]Demand, []bandwidthlease.Grant, error) {
+	demands, applied, _, err := ExchangeWithInstance(ctx, client, target, grants)
+	return demands, applied, err
+}
+
+// ExchangeWithInstance identifies the panel process that completed a verified
+// exchange. Legacy peers may omit the instance header.
+func ExchangeWithInstance(ctx context.Context, client *http.Client, target Target, grants []bandwidthlease.Grant) ([]Demand, []bandwidthlease.Grant, string, error) {
 	if err := target.Validate(); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if client == nil || len(grants) > MaxClients {
-		return nil, nil, errors.New("invalid bandwidth exchange client or grants")
+		return nil, nil, "", errors.New("invalid bandwidth exchange client or grants")
 	}
 	transport := client.Transport
 	if transport == nil {
@@ -65,7 +73,7 @@ func ExchangeWithApplied(ctx context.Context, client *http.Client, target Target
 		if standard == nil || (standard.TLSClientConfig != nil && standard.TLSClientConfig.InsecureSkipVerify) ||
 			standard.DialTLSContext != nil ||
 			standard.DialTLS != nil { //nolint:staticcheck // net/http still honours this legacy dialer, which can bypass TLS verification.
-			return nil, nil, errors.New("bandwidth exchange requires transport TLS verification")
+			return nil, nil, "", errors.New("bandwidth exchange requires transport TLS verification")
 		}
 	}
 
@@ -76,23 +84,23 @@ func ExchangeWithApplied(ctx context.Context, client *http.Client, target Target
 	for _, grant := range grants {
 		_, eligible := target.ClientIDs[grant.Challenge.ClientID]
 		if grant.Challenge.NodeID != target.NodeID || !eligible {
-			return nil, nil, errors.New("grant is outside the configured bandwidth exchange target")
+			return nil, nil, "", errors.New("grant is outside the configured bandwidth exchange target")
 		}
 		sent[grant] = struct{}{}
 		incoming.Grants = append(incoming.Grants, toWire(grant.Challenge, grant.BitsPerSecond))
 	}
 	if !validEntries(incoming.Grants) {
-		return nil, nil, errors.New("invalid bandwidth exchange grants")
+		return nil, nil, "", errors.New("invalid bandwidth exchange grants")
 	}
 	data, err := json.Marshal(incoming)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.URL, bytes.NewReader(data))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	req.Header.Set(activeCeilingHeader, "1")
 	if target.AuthorityStatus != "" {
@@ -112,33 +120,33 @@ func ExchangeWithApplied(ctx context.Context, client *http.Client, target Target
 	}
 	reply, err := exchangeClient.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("bandwidth exchange with configured node failed: %w", err)
+		return nil, nil, "", fmt.Errorf("bandwidth exchange with configured node failed: %w", err)
 	}
 	defer reply.Body.Close()
 	if reply.TLS == nil || len(reply.TLS.VerifiedChains) == 0 {
-		return nil, nil, errors.New("bandwidth exchange response lacks verified TLS identity")
+		return nil, nil, "", errors.New("bandwidth exchange response lacks verified TLS identity")
 	}
 	if reply.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("bandwidth exchange returned HTTP %d", reply.StatusCode)
+		return nil, nil, "", fmt.Errorf("bandwidth exchange returned HTTP %d", reply.StatusCode)
 	}
 	var outgoing response
 	if err := readJSON(reply.Body, &outgoing); err != nil {
-		return nil, nil, fmt.Errorf("invalid bandwidth exchange response: %w", err)
+		return nil, nil, "", fmt.Errorf("invalid bandwidth exchange response: %w", err)
 	}
 	if outgoing.NodeID != target.NodeID || outgoing.Generation != target.Generation || !validEntries(outgoing.Demands) {
-		return nil, nil, errors.New("bandwidth exchange response differs from the configured target")
+		return nil, nil, "", errors.New("bandwidth exchange response differs from the configured target")
 	}
 	if !validEntries(outgoing.Applied) {
-		return nil, nil, errors.New("bandwidth exchange response contains invalid applied grants")
+		return nil, nil, "", errors.New("bandwidth exchange response contains invalid applied grants")
 	}
 	demands := make([]Demand, 0, len(outgoing.Demands))
 	var incarnationID string
 	for _, entry := range outgoing.Demands {
 		if _, eligible := target.ClientIDs[entry.ClientID]; !eligible {
-			return nil, nil, errors.New("demand is outside the configured bandwidth exchange target")
+			return nil, nil, "", errors.New("demand is outside the configured bandwidth exchange target")
 		}
 		if incarnationID != "" && incarnationID != entry.IncarnationID {
-			return nil, nil, errors.New("bandwidth exchange response contains multiple node incarnations")
+			return nil, nil, "", errors.New("bandwidth exchange response contains multiple node incarnations")
 		}
 		incarnationID = entry.IncarnationID
 		demands = append(demands, Demand{Challenge: entry.challenge(target.NodeID), RequestedBitsPerSecond: *entry.BitsPerSecond, ActiveCeiling: entry.ActiveCeiling})
@@ -147,13 +155,13 @@ func ExchangeWithApplied(ctx context.Context, client *http.Client, target Target
 	for _, entry := range outgoing.Applied {
 		grant := entry.grant(target.NodeID)
 		if _, ok := sent[grant]; !ok {
-			return nil, nil, errors.New("applied grant does not match a sent bandwidth exchange grant")
+			return nil, nil, "", errors.New("applied grant does not match a sent bandwidth exchange grant")
 		}
 		if incarnationID != "" && incarnationID != entry.IncarnationID {
-			return nil, nil, errors.New("bandwidth exchange response contains multiple node incarnations")
+			return nil, nil, "", errors.New("bandwidth exchange response contains multiple node incarnations")
 		}
 		incarnationID = entry.IncarnationID
 		applied = append(applied, grant)
 	}
-	return demands, applied, nil
+	return demands, applied, reply.Header.Get(wirecodec.InstanceHeader), nil
 }

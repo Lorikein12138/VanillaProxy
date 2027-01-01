@@ -2330,6 +2330,7 @@ func (s *ClientService) deleteClient(ctx context.Context, inboundSvc *InboundSer
 		withdrawClientTombstones(existing.Email)
 		return needRestart, err
 	}
+	clientBandwidthAuthority.Load().RequestPolicyRefresh()
 	requestBandwidthProxyOwnerReconcile(id)
 	return needRestart, nil
 }
@@ -2473,6 +2474,9 @@ func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model
 		return false, nil
 	}
 
+	if err := checkBandwidthDestinations(database.GetDB(), targetIDs); err != nil {
+		return false, err
+	}
 	clientWire := existing.ToClient()
 	flow, ffErr := s.EffectiveFlow(nil, existing.Id)
 	if ffErr != nil {
@@ -2529,7 +2533,7 @@ func (s *ClientService) attachRecord(inboundSvc *InboundService, existing *model
 }
 
 func (s *ClientService) attachBatchedNonTunnel(inboundSvc *InboundService, client model.Client, targetIDs []int, bindings *clientAttachBindings) (bool, bool, error) {
-	if !allLocalNonTunnelInbounds(targetIDs) {
+	if bandwidthClientWriteRequired() || !allLocalNonTunnelInbounds(targetIDs) {
 		return false, false, nil
 	}
 	locks, unlock := lockInboundsSortedWithLocks(targetIDs)

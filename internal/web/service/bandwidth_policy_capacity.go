@@ -7,8 +7,10 @@ import (
 )
 
 type bandwidthCapacityWrite struct {
-	panel  *bandwidthruntime.PanelRuntime
-	before bandwidthruntime.BandwidthPolicyCapacity
+	panel   *bandwidthruntime.PanelRuntime
+	before  bandwidthruntime.BandwidthPolicyCapacity
+	rows    []bandwidthruntime.BandwidthAccount
+	refresh bool
 }
 
 func beginBandwidthCapacityWrite(tx *gorm.DB, panel *bandwidthruntime.PanelRuntime) (bandwidthCapacityWrite, error) {
@@ -20,10 +22,10 @@ func beginBandwidthCapacityWrite(tx *gorm.DB, panel *bandwidthruntime.PanelRunti
 		return bandwidthCapacityWrite{}, err
 	}
 	before, err := panel.ProjectBandwidthPolicyCapacity(rows)
-	return bandwidthCapacityWrite{panel: panel, before: before}, err
+	return bandwidthCapacityWrite{panel: panel, before: before, rows: rows}, err
 }
 
-func (write bandwidthCapacityWrite) validate(tx *gorm.DB) error {
+func (write *bandwidthCapacityWrite) validate(tx *gorm.DB) error {
 	if write.panel == nil {
 		return nil
 	}
@@ -35,7 +37,23 @@ func (write bandwidthCapacityWrite) validate(tx *gorm.DB) error {
 	if err != nil {
 		return err
 	}
-	return after.ValidateTransition(write.before)
+	if err := after.ValidateTransition(write.before); err != nil {
+		return err
+	}
+	if err := write.panel.ValidateBandwidthCoverage(write.rows, rows); err != nil {
+		return err
+	}
+	write.refresh = !after.SamePolicy(write.before)
+	if state := serializedTxOf(tx); state != nil && write.refresh {
+		state.publishBandwidth = write.panel.RequestPolicyRefresh
+	}
+	return nil
+}
+
+func (write bandwidthCapacityWrite) committed() {
+	if write.refresh {
+		write.panel.RequestPolicyRefresh()
+	}
 }
 
 func bandwidthClientWriteRequired() bool {

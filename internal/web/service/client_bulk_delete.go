@@ -281,6 +281,7 @@ func (p *bulkDeletePlan) finalize(candidates []string, keepTraffic bool, skipped
 		return 0, err
 	}
 	if len(deletedEmails) != 0 {
+		clientBandwidthAuthority.Load().RequestPolicyRefresh()
 		requestBandwidthProxyOwnerReconcile(deletedIDs...)
 		InvalidateSubData()
 	}

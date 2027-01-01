@@ -397,6 +397,9 @@ func (s *NodeService) Create(n *model.Node) error {
 		if err := tx.Create(n).Error; err != nil {
 			return err
 		}
+		if enable && clientBandwidthAuthority.Load().HasAutomaticBandwidthPolicy() {
+			return errors.New("add the node disabled, enroll it in bandwidth distribution, then use the enable switch to verify it")
+		}
 		// GORM drops a false for its default on insert, so a node added disabled came up enabled.
 		if !enable {
 			if err := tx.Model(n).UpdateColumn("enable", false).Error; err != nil {
@@ -500,6 +503,12 @@ func onlyAddsSelectedTags(current, next *model.Node) bool {
 }
 
 func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error {
+	return s.UpdateFromProbe(id, req, nil, nil)
+}
+
+// UpdateFromProbe keeps the heartbeat tied to the exact server the controller
+// sampled, even when an administrator edits a disabled node in another tab.
+func (s *NodeService) UpdateFromProbe(id int, req *NodeMutationRequest, sampled *model.Node, answer *HeartbeatPatch) error {
 	if err := req.validateCredentials(false); err != nil {
 		return err
 	}
@@ -543,7 +552,7 @@ func (s *NodeService) UpdateFromRequest(id int, req *NodeMutationRequest) error 
 		"inbound_sync_mode":     in.InboundSyncMode,
 		"outbound_tag":          in.OutboundTag,
 	}
-	nothingToPush, err := s.saveNodeUpdate(db, id, in, req.KnownInboundTags, updates)
+	nothingToPush, err := s.saveNodeUpdate(db, id, in, req.KnownInboundTags, updates, sampled, answer)
 	if err != nil {
 		return err
 	}
@@ -575,14 +584,14 @@ func editedSelection(current, known, edited []string) []string {
 
 // saveNodeUpdate reports whether the save left the node nothing to push. The caller then keeps the
 // node's runtime: only a reconcile finds the tags it has learned for adopted inbounds again.
-func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, knownTags []string, updates map[string]any) (nothingToPush bool, err error) {
+func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, knownTags []string, updates map[string]any, sampled *model.Node, answer *HeartbeatPatch) (nothingToPush bool, err error) {
 	var enabledChanged bool
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
 		}
 		current := &model.Node{}
-		if err := tx.Where("id = ?", id).First(current).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(current).Error; err != nil {
 			return err
 		}
 		if err := refuseTakenNodeName(tx, id, in.Name); err != nil {
@@ -601,6 +610,19 @@ func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, knownT
 		if nodeSelectionGrew(current, &next) {
 			updates["inbounds_adopted_at"] = 0
 		}
+		if next.Enable && clientBandwidthAuthority.Load().HasAutomaticBandwidthPolicy() {
+			old, candidate := *current, next
+			decryptToken(&old)
+			decryptToken(&candidate)
+			if !runtime.SameNodeEnrollment(&old, &candidate) {
+				if !runtime.SameNodeBinding(sampled, &candidate) {
+					return errors.New("node binding changed after the bandwidth probe")
+				}
+				if err := requireBandwidthNode(id, answer); err != nil {
+					return err
+				}
+			}
+		}
 		if nodeEndpointChanged(current, &next) {
 			updates["status"] = nodeStatusUnverified
 		}
@@ -608,7 +630,7 @@ func (s *NodeService) saveNodeUpdate(db *gorm.DB, id int, in *model.Node, knownT
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
 		}
-		changed, err := updateNodeEnable(tx, id, in.Enable)
+		changed, err := updateNodeEnable(tx, id, in.Enable, answer)
 		if err != nil {
 			return err
 		}
@@ -1086,22 +1108,32 @@ func nodeEndpointChanged(a, b *model.Node) bool {
 // SetEnable switches a node on or off without asking its server. One that is switched on is waited for, unless
 // another enabled entry has its server.
 func (s *NodeService) SetEnable(id int, enable bool) error {
-	return s.setEnable(id, enable, nil)
+	return s.setEnable(id, enable, nil, nil)
 }
 
 // SwitchOnAnswering switches on a node whose server gave answer to ProbeCandidate.
-func (s *NodeService) SwitchOnAnswering(id int, answer HeartbeatPatch) error {
-	return s.setEnable(id, true, &answer)
+func (s *NodeService) SwitchOnAnswering(sampled *model.Node, answer HeartbeatPatch) error {
+	return s.setEnable(sampled.Id, true, &answer, sampled)
 }
 
-func (s *NodeService) setEnable(id int, enable bool, answer *HeartbeatPatch) error {
+func (s *NodeService) setEnable(id int, enable bool, answer *HeartbeatPatch, sampled *model.Node) error {
 	var changed bool
 	if err := runSerializedTx(func(tx *gorm.DB) error {
 		if err := inboundmove.GuardNodeMutation(tx, id); err != nil {
 			return err
 		}
+		if sampled != nil {
+			var current model.Node
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current, id).Error; err != nil {
+				return err
+			}
+			decryptToken(&current)
+			if !runtime.SameNodeBinding(sampled, &current) {
+				return errors.New("node binding changed after the enrollment probe")
+			}
+		}
 		var err error
-		if changed, err = updateNodeEnable(tx, id, enable); err != nil || !changed || !enable {
+		if changed, err = updateNodeEnable(tx, id, enable, answer); err != nil || !changed || !enable {
 			return err
 		}
 		return refuseServerInUse(tx, id, answer)
@@ -1142,11 +1174,25 @@ func refuseServerInUse(tx *gorm.DB, id int, answer *HeartbeatPatch) error {
 	return mayBeTheServerOf(&holders[0])
 }
 
-func updateNodeEnable(tx *gorm.DB, id int, enable bool) (bool, error) {
+// A panel heartbeat cannot prove that the separate bandwidth service is alive.
+// Keep a new node disabled until it has completed a policy and lease exchange.
+func requireBandwidthNode(id int, response *HeartbeatPatch) error {
+	panel := clientBandwidthAuthority.Load()
+	key := synthNodeGuid(id)
+	if panel.HasAutomaticBandwidthPolicy() && (response == nil || !panel.BandwidthPeerReady(key, response.instance)) {
+		return fmt.Errorf("cannot enable %s before its bandwidth policy and lease exchange are confirmed", key)
+	}
+	return nil
+}
+
+func updateNodeEnable(tx *gorm.DB, id int, enable bool, response *HeartbeatPatch) (bool, error) {
 	result := tx.Model(model.Node{}).
 		Where("id = ? AND (enable <> ? OR enable IS NULL)", id, enable).
 		Updates(map[string]any{"enable": enable, "status": nodeStatusUnverified, "config_dirty_at": time.Now().UnixMilli()})
-	if result.Error == nil && result.RowsAffected != 0 && !enable {
+	if result.Error == nil && result.RowsAffected != 0 {
+		if enable {
+			return true, requireBandwidthNode(id, response)
+		}
 		return true, freezeRemoteBandwidthProxyBindings(tx, id)
 	}
 	return result.RowsAffected != 0, result.Error

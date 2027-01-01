@@ -17,10 +17,13 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthexchange"
 	"github.com/mhsanaei/3x-ui/v3/internal/bandwidthlease"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/mhsanaei/3x-ui/v3/internal/util/wirecodec"
 )
 
 // BandwidthAttachment is the set of credential bindings on one physical node.
 type BandwidthAttachment struct {
+	// InboundIDs distinguish routes that reuse the same protocol and credential.
+	InboundIDs  []int
 	Bindings    []bandwidthexchange.PolicyBinding
 	Unsupported bool
 }
@@ -98,6 +101,7 @@ type automaticEnrollment struct {
 }
 
 type acknowledgedBandwidthPolicy struct {
+	instance        string
 	digest          string
 	accounts        map[int]enrolledAccount
 	emailIDs        map[string]int
@@ -120,6 +124,7 @@ type automaticAuthority struct {
 	endpoints map[string]string
 
 	inventoryMu sync.Mutex
+	unenrolled  map[string]struct{}
 	mu          sync.RWMutex
 	desired     map[int]automaticEnrollment
 	ack         map[string]acknowledgedBandwidthPolicy
@@ -194,6 +199,10 @@ func (a *automaticAuthority) canonicalID(clientID int) string {
 	return bandwidthDatabaseID(clientID)
 }
 
+func (a *automaticAuthority) covers(key string, attach BandwidthAttachment) bool {
+	return a.manages(a.cfg.panelPeers[key]) && len(attach.Bindings) > 0 && !attach.Unsupported
+}
+
 func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollment, error) {
 	plan := automaticEnrollment{email: row.Email, peers: make(map[string]enrolledAccount), available: len(row.Attachments) > 0}
 	if row.ID <= 0 || !row.Policy.ValidTotal() {
@@ -202,9 +211,7 @@ func (a *automaticAuthority) enrollment(row BandwidthAccount) (automaticEnrollme
 	canonical := a.canonicalID(row.ID)
 	total := row.Policy.TotalBitsPerSecond
 	for key, attach := range row.Attachments {
-		plan.available = plan.available && a.manages(a.cfg.panelPeers[key]) && len(attach.Bindings) > 0 && !attach.Unsupported
-	}
-	for key, attach := range row.Attachments {
+		plan.available = plan.available && a.covers(key, attach)
 		peerID := a.cfg.panelPeers[key]
 		if !a.manages(peerID) || len(attach.Bindings) == 0 {
 			continue
@@ -249,6 +256,9 @@ func (a *automaticAuthority) readDesired(ctx context.Context) (map[int]automatic
 	var desired map[int]automaticEnrollment
 	if err == nil {
 		desired, err = a.enroll(rows)
+		if err == nil {
+			a.reportMissingPeers(rows)
+		}
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -260,6 +270,33 @@ func (a *automaticAuthority) readDesired(ctx context.Context) (map[int]automatic
 	a.desired = desired
 	a.mu.Unlock()
 	return desired, err
+}
+
+// The inventory lock serializes reports across publishers. Existing
+// installations can have routes that predate admission checks. Report the
+// affected physical nodes once per transition, without identifying clients.
+func (a *automaticAuthority) reportMissingPeers(rows []BandwidthAccount) {
+	var missing map[string]struct{}
+	for _, row := range rows {
+		for key := range row.Attachments {
+			if a.manages(a.cfg.panelPeers[key]) {
+				continue
+			}
+			if missing == nil {
+				missing = make(map[string]struct{})
+			}
+			missing[key] = struct{}{}
+			if _, known := a.unenrolled[key]; !known {
+				logger.Warningf("Bandwidth enrollment missing for active routes on %q", key)
+			}
+		}
+	}
+	for key := range a.unenrolled {
+		if _, remains := missing[key]; !remains {
+			logger.Infof("Bandwidth enrollment gap cleared for %q", key)
+		}
+	}
+	a.unenrolled = missing
 }
 
 func (a *automaticAuthority) enroll(rows []BandwidthAccount) (map[int]automaticEnrollment, error) {
@@ -393,6 +430,7 @@ func (a *automaticAuthority) publish(ctx context.Context, target bandwidthexchan
 	}
 	a.mu.Lock()
 	a.ack[target.NodeID] = acknowledgedBandwidthPolicy{
+		instance: ack.instance,
 		digest:   ack.Digest,
 		accounts: accounts, emailIDs: candidate.emailIDs, readyEmails: ready,
 		clientIDs: candidate.clientIDs, canonicalIDs: candidate.canonicalIDs, current: true, degraded: degraded, appliedAt: time.Now(),
@@ -471,31 +509,39 @@ func (a *automaticAuthority) unconfirmed(nodeID string, err error) (map[string]s
 	return previous.clientIDs, false, err
 }
 
-func (a *automaticAuthority) post(ctx context.Context, target bandwidthexchange.Target, candidate policyCandidate) (bandwidthexchange.PolicyAck, error) {
+// The panel process ID travels in the existing node identity header, outside
+// the versioned policy payload. It is used only for admission after the
+// authenticated leaf has acknowledged the exact policy digest.
+type publishedPolicyAck struct {
+	bandwidthexchange.PolicyAck
+	instance string
+}
+
+func (a *automaticAuthority) post(ctx context.Context, target bandwidthexchange.Target, candidate policyCandidate) (publishedPolicyAck, error) {
 	ctx, cancel := context.WithTimeout(ctx, bandwidthexchange.PolicyTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoints[target.NodeID], bytes.NewReader(candidate.data))
 	if err != nil {
-		return bandwidthexchange.PolicyAck{}, errors.New("cannot build automatic bandwidth policy request")
+		return publishedPolicyAck{}, errors.New("cannot build automatic bandwidth policy request")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", target.Authorization)
 	response, err := a.client.Do(req)
 	if err != nil {
-		return bandwidthexchange.PolicyAck{}, fmt.Errorf("automatic bandwidth policy request failed: %w", err)
+		return publishedPolicyAck{}, fmt.Errorf("automatic bandwidth policy request failed: %w", err)
 	}
 	defer response.Body.Close()
 	if response.TLS == nil || len(response.TLS.VerifiedChains) == 0 {
-		return bandwidthexchange.PolicyAck{}, errors.New("automatic bandwidth policy response lacks verified TLS identity")
+		return publishedPolicyAck{}, errors.New("automatic bandwidth policy response lacks verified TLS identity")
 	}
 	if response.StatusCode != http.StatusOK {
-		return bandwidthexchange.PolicyAck{}, fmt.Errorf("automatic bandwidth policy returned HTTP %d", response.StatusCode)
+		return publishedPolicyAck{}, fmt.Errorf("automatic bandwidth policy returned HTTP %d", response.StatusCode)
 	}
 	ack, err := bandwidthexchange.ReadPolicyAck(response.Body)
 	if err != nil || ack.Digest != candidate.snapshot.Digest() {
-		return bandwidthexchange.PolicyAck{}, errors.New("automatic bandwidth policy acknowledgement does not match the sent snapshot")
+		return publishedPolicyAck{}, errors.New("automatic bandwidth policy acknowledgement does not match the sent snapshot")
 	}
-	return ack, nil
+	return publishedPolicyAck{PolicyAck: ack, instance: response.Header.Get(wirecodec.InstanceHeader)}, nil
 }
 
 // confirmed checks all related automatic peers, including any prior member

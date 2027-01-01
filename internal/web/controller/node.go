@@ -263,7 +263,7 @@ func (a *NodeController) update(c *gin.Context) {
 			return
 		}
 	}
-	if err := a.nodeService.UpdateFromRequest(id, req); err != nil {
+	if err := a.nodeService.UpdateFromProbe(id, req, next, &patch); err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.nodes.toasts.update"), err)
 		return
 	}
@@ -325,7 +325,7 @@ func (a *NodeController) setEnable(c *gin.Context) {
 		answered = err == nil
 	}
 	if answered {
-		err = a.nodeService.SwitchOnAnswering(id, patch)
+		err = a.nodeService.SwitchOnAnswering(n, patch)
 	} else {
 		err = a.nodeService.SetEnable(id, body.Enable)
 	}

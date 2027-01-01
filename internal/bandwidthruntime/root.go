@@ -37,18 +37,24 @@ type RootTarget struct {
 	status  func(nodeID string) string
 }
 
+type leaseExchangeReceipt struct {
+	at       time.Time
+	instance string
+}
+
 type rootPeer struct {
-	config RootTarget
+	config  RootTarget
+	refresh chan struct{}
 
 	mu                sync.Mutex
 	grants            []bandwidthlease.Grant
-	lastLeaseExchange atomic.Pointer[time.Time]
+	lastLeaseExchange atomic.Pointer[leaseExchangeReceipt]
 }
 
-func (p *Poller) leaseExchangeReady(nodeID string, now time.Time) bool {
+func (p *Poller) leaseExchangeReady(nodeID, instance string, now time.Time) bool {
 	if peer := p.peers[nodeID]; peer != nil {
-		if last := peer.lastLeaseExchange.Load(); last != nil {
-			deadline := last.Add(bandwidthlease.Lifetime)
+		if last := peer.lastLeaseExchange.Load(); last != nil && last.instance == instance {
+			deadline := last.at.Add(bandwidthlease.Lifetime)
 			return now.Before(deadline) && now.Round(0).Before(deadline.Round(0))
 		}
 	}
@@ -95,7 +101,7 @@ func NewPoller(authority *bandwidthlease.Authority, targets []RootTarget, limits
 			}
 		}
 		peer.Target.ClientIDs = maps.Clone(peer.Target.ClientIDs)
-		poller.peers[id] = &rootPeer{config: peer}
+		poller.peers[id] = &rootPeer{config: peer, refresh: make(chan struct{}, 1)}
 	}
 	return poller, nil
 }
@@ -176,12 +182,12 @@ func (p *Poller) exchange(ctx context.Context, nodeID string, peer *rootPeer, ta
 			forward = append(forward, grant)
 		}
 	}
-	demands, applied, err := bandwidthexchange.ExchangeWithApplied(ctx, peer.config.Client, target, forward)
+	demands, applied, instance, err := bandwidthexchange.ExchangeWithInstance(ctx, peer.config.Client, target, forward)
 	if err != nil {
 		return err
 	}
 	now := time.Now()
-	peer.lastLeaseExchange.Store(&now)
+	peer.lastLeaseExchange.Store(&leaseExchangeReceipt{at: now, instance: instance})
 	for _, grant := range applied {
 		p.authority.ConfirmApplied(grant)
 		if bandwidthtrace.Selected(grant.Challenge.ClientID) && bandwidthtrace.Enabled() {
@@ -352,6 +358,7 @@ func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(n
 				case <-ctx.Done():
 					return
 				case <-ticks.C:
+				case <-p.peers[nodeID].refresh:
 				}
 			}
 		})

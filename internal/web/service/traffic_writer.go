@@ -320,6 +320,9 @@ func runSerializedTxAdmitted(ctx context.Context, detachOnAdmit bool, fn func(tx
 			// Still on the writer, so no node merge runs between the commit and the lift.
 			withdrawClientTombstones(state.takenClientEmails...)
 			applySerializedTxSettingsCacheOps(db, state.settingsCacheOps)
+			if state.publishBandwidth != nil {
+				state.publishBandwidth()
+			}
 			if afterCommit != nil {
 				afterCommit()
 			}
@@ -330,6 +333,7 @@ func runSerializedTxAdmitted(ctx context.Context, detachOnAdmit bool, fn func(tx
 
 // serializedTx carries what may only take effect once its transaction commits.
 type serializedTx struct {
+	publishBandwidth  func()
 	takenClientEmails []string
 	settingsCacheOps  map[int]*fastSettingsIndex
 }
