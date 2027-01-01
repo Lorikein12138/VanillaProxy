@@ -1180,6 +1180,7 @@ export interface InboundOption {
   shareAddr?: string;
   shareAddrStrategy?: string;
   ssMethod: string;
+  subSortIndex: number;
   tag: string;
   tlsFlowCapable: boolean;
   tlsServerName?: string;

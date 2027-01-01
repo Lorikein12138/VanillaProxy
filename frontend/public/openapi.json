@@ -5114,6 +5114,10 @@
           "ssMethod": {
             "type": "string"
           },
+          "subSortIndex": {
+            "example": 1,
+            "type": "integer"
+          },
           "tag": {
             "example": "in-443-tcp",
             "type": "string"
@@ -5162,6 +5166,7 @@
           "protocol",
           "remark",
           "ssMethod",
+          "subSortIndex",
           "tag",
           "tlsFlowCapable"
         ],
@@ -10152,6 +10157,7 @@
                       "shareAddr": "",
                       "shareAddrStrategy": "",
                       "ssMethod": "",
+                      "subSortIndex": 1,
                       "tag": "in-443-tcp",
                       "tlsFlowCapable": true,
                       "tlsServerName": "",
