@@ -820,7 +820,8 @@ jobs:
     name: PostgreSQL Maintenance Tests
     runs-on: ubuntu-24.04
     env:
-      PG_MAJOR: "16"
+      # The maintenance runner rejects inherited PG* variables.
+      MAINTENANCE_PG: "16"
       XUI_DB_TYPE: postgres
       XUI_TEST_PG_DSN: "postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable"
       XUI_DB_DSN: "postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable"
@@ -841,19 +842,19 @@ jobs:
           sudo apt-get install -y curl ca-certificates gnupg postgresql-common acl
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get update
-          sudo apt-get install -y "postgresql-${PG_MAJOR}" "postgresql-client-${PG_MAJOR}" "postgresql-${PG_MAJOR}-repack"
-          test -f "/usr/share/postgresql/${PG_MAJOR}/extension/pgstattuple.control"
-          test -x "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_repack"
-          sudo update-alternatives --set pg_repack "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_repack"
+          sudo apt-get install -y "postgresql-${MAINTENANCE_PG}" "postgresql-client-${MAINTENANCE_PG}" "postgresql-${MAINTENANCE_PG}-repack"
+          test -f "/usr/share/postgresql/${MAINTENANCE_PG}/extension/pgstattuple.control"
+          test -x "/usr/lib/postgresql/${MAINTENANCE_PG}/bin/pg_repack"
+          sudo update-alternatives --set pg_repack "/usr/lib/postgresql/${MAINTENANCE_PG}/bin/pg_repack"
       - name: Start disposable PostgreSQL cluster
         run: |
           set -euo pipefail
-          pg_bin="/usr/lib/postgresql/${PG_MAJOR}/bin"
-          sudo pg_ctlcluster "${PG_MAJOR}" main stop || true
-          pg_data="${RUNNER_TEMP}/pgdata-${PG_MAJOR}"
+          pg_bin="/usr/lib/postgresql/${MAINTENANCE_PG}/bin"
+          sudo pg_ctlcluster "${MAINTENANCE_PG}" main stop || true
+          pg_data="${RUNNER_TEMP}/pgdata-${MAINTENANCE_PG}"
           rm -rf "$pg_data"
           "${pg_bin}/initdb" -D "$pg_data" -U postgres -A trust --no-locale -E UTF8
-          "${pg_bin}/pg_ctl" -D "$pg_data" -l "${RUNNER_TEMP}/postgres-${PG_MAJOR}.log" \
+          "${pg_bin}/pg_ctl" -D "$pg_data" -l "${RUNNER_TEMP}/postgres-${MAINTENANCE_PG}.log" \
             -o "-p 5432 -h 127.0.0.1 -k ${RUNNER_TEMP}" start
           for _ in $(seq 1 30); do
             if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
@@ -861,15 +862,15 @@ jobs:
             fi
             sleep 1
           done
-          cat "${RUNNER_TEMP}/postgres-${PG_MAJOR}.log" >&2
+          cat "${RUNNER_TEMP}/postgres-${MAINTENANCE_PG}.log" >&2
           exit 1
       - name: PostgreSQL maintenance runner and representative workload tests
         run: |
           set -euo pipefail
-          export PATH="/usr/lib/postgresql/${PG_MAJOR}/bin:${PATH}"
+          export PATH="/usr/lib/postgresql/${MAINTENANCE_PG}/bin:${PATH}"
           go test ./internal/pgmaintenance -count=1 -v | tee /tmp/postgres-maintenance-pg.log
           if grep -q '^--- SKIP:' /tmp/postgres-maintenance-pg.log; then
-            echo "maintenance tests skipped on PostgreSQL ${PG_MAJOR}" >&2
+            echo "maintenance tests skipped on PostgreSQL ${MAINTENANCE_PG}" >&2
             exit 1
           fi
           tests=(
@@ -902,7 +903,7 @@ jobs:
       - name: PostgreSQL maintenance backup restore and restore-setting tests
         run: |
           set -euo pipefail
-          export PATH="/usr/lib/postgresql/${PG_MAJOR}/bin:${PATH}"
+          export PATH="/usr/lib/postgresql/${MAINTENANCE_PG}/bin:${PATH}"
           tests=(
             TestPostgresAutoMaintenanceBackupRestoreAndCoordination
             TestPostgresBackupRefusesWhileCompactionCoordinationIsHeld
@@ -915,7 +916,7 @@ jobs:
           pattern=$(IFS='|'; echo "${tests[*]}")
           go test ./internal/web/service -run "^(${pattern})$" -count=1 -v | tee /tmp/postgres-maintenance-service.log
           if grep -q '^--- SKIP:' /tmp/postgres-maintenance-service.log; then
-            echo "maintenance service tests skipped on PostgreSQL ${PG_MAJOR}" >&2
+            echo "maintenance service tests skipped on PostgreSQL ${MAINTENANCE_PG}" >&2
             exit 1
           fi
           for test in "${tests[@]}"; do
@@ -924,7 +925,7 @@ jobs:
       - name: PostgreSQL pending restore disables automatic maintenance
         run: |
           set -euo pipefail
-          export PATH="/usr/lib/postgresql/${PG_MAJOR}/bin:${PATH}"
+          export PATH="/usr/lib/postgresql/${MAINTENANCE_PG}/bin:${PATH}"
           go test . -run '^(TestPostgresPendingRestoreRetriesBeforeServing|TestPostgresPanelStartupWaitsForCompactionLease|TestMigrateDatabaseFileRefusesUnresolvedCompactionMarker|TestCLISettingEnablePostgresAutoMaintenance)$' -count=1 -v | tee /tmp/postgres-maintenance-restore.log
           grep -q '^--- PASS: TestPostgresPendingRestoreRetriesBeforeServing ' /tmp/postgres-maintenance-restore.log
           grep -q '^--- PASS: TestPostgresPanelStartupWaitsForCompactionLease ' /tmp/postgres-maintenance-restore.log
@@ -933,22 +934,22 @@ jobs:
       - name: Stop disposable PostgreSQL cluster
         if: always()
         run: |
-          "/usr/lib/postgresql/${PG_MAJOR}/bin/pg_ctl" -D "${RUNNER_TEMP}/pgdata-${PG_MAJOR}" stop -m fast || true
+          "/usr/lib/postgresql/${MAINTENANCE_PG}/bin/pg_ctl" -D "${RUNNER_TEMP}/pgdata-${MAINTENANCE_PG}" stop -m fast || true
 
       - name: Prepare PostgreSQL systemd cluster and panel binary
         run: |
           set -euo pipefail
-          if ! sudo pg_createcluster --port 55432 --start "${PG_MAJOR}" xuimaint; then
+          if ! sudo pg_createcluster --port 55432 --start "${MAINTENANCE_PG}" xuimaint; then
             sudo pg_lsclusters || true
-            sudo systemctl status "postgresql@${PG_MAJOR}-xuimaint.service" --no-pager || true
-            sudo journalctl -u "postgresql@${PG_MAJOR}-xuimaint.service" --no-pager -n 40 || true
+            sudo systemctl status "postgresql@${MAINTENANCE_PG}-xuimaint.service" --no-pager || true
+            sudo journalctl -u "postgresql@${MAINTENANCE_PG}-xuimaint.service" --no-pager -n 40 || true
             exit 1
           fi
           sh scripts/build-patched-xray.sh build -o "${RUNNER_TEMP}/x-ui-pg-maintenance-test" .
           sudo install -d -m 0755 /usr/local/x-ui
           sudo install -m 0755 "${RUNNER_TEMP}/x-ui-pg-maintenance-test" /usr/local/x-ui/x-ui
       - name: Systemd enrollment, provisioning, timer and sandbox integration test
-        run: sudo XUI_TEST_REMOVE_REPACK_BEFORE_PROVISION=1 bash scripts/test/postgres-maintenance-systemd.sh "${PG_MAJOR}" 55432
+        run: sudo XUI_TEST_REMOVE_REPACK_BEFORE_PROVISION=1 bash scripts/test/postgres-maintenance-systemd.sh "${MAINTENANCE_PG}" 55432
 
   codegen:
     name: API Generation Checks
