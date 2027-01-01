@@ -3,7 +3,7 @@ import { renderHook, waitFor, act } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { useClients } from '@/hooks/useClients';
+import { useClients, type InboundOption } from '@/hooks/useClients';
 import { makeTestQueryClient } from '@/test/test-utils';
 import { HttpUtil, Msg } from '@/utils';
 
@@ -32,14 +32,14 @@ const emptyPage = {
   },
 };
 
-function mockPanel(defaults: Record<string, unknown>) {
+function mockPanel(defaults: Record<string, unknown>, inbounds: InboundOption[] = []) {
   const pagedUrls: string[] = [];
   vi.spyOn(HttpUtil, 'get').mockImplementation(async (url: string) => {
     if (url.includes('/clients/list/paged')) {
       pagedUrls.push(url);
       return new Msg(true, '', emptyPage);
     }
-    if (url.includes('/inbounds/options')) return new Msg(true, '', []);
+    if (url.includes('/inbounds/options')) return new Msg(true, '', inbounds);
     return new Msg(true, '', null);
   });
   vi.spyOn(HttpUtil, 'post').mockImplementation(async (url: string) => {
@@ -97,6 +97,17 @@ describe('useClients keeps what the table is memoised on', () => {
 });
 
 describe('useClients query gating', () => {
+  it('orders client choices by subscription priority independently of the inbound table', async () => {
+    mockPanel({ pageSize: 25 }, [
+      { id: 8, subSortIndex: 1 },
+      { id: 1, subSortIndex: 4 },
+      { id: 3, subSortIndex: 1 },
+      { id: 9, subSortIndex: -2 },
+    ]);
+    const { result } = renderHook(() => useClients(), { wrapper: wrapperFor() });
+    await waitFor(() => expect(result.current.inbounds.map((ib) => ib.id)).toEqual([9, 3, 8, 1]));
+  });
+
   it.each([
     ['missing', {}, false],
     ['false', { happLinkEnable: false }, false],

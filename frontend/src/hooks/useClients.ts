@@ -5,6 +5,7 @@ import { invalidateInboundQueries } from '@/api/inboundInvalidation';
 import { HttpUtil, Msg } from '@/utils';
 import { parseMsg } from '@/utils/zodValidate';
 import type { GroupBulkScope, GroupClientSelection } from '@/api/groupClients';
+import { subscriptionInbounds } from '@/lib/clients/inbound-order';
 import { keys } from '@/api/queryKeys';
 import { clientManagementPath } from '@/api/client-management';
 import { markLocalInvalidate } from '@/api/invalidationTracker';
@@ -217,6 +218,7 @@ export function useClients(options: UseClientsOptions = {}) {
   const inboundOptionsQuery = useQuery({
     queryKey: keys.inbounds.options(),
     queryFn: fetchInboundOptions,
+    select: subscriptionInbounds,
     enabled: withList,
     staleTime: Infinity,
   });

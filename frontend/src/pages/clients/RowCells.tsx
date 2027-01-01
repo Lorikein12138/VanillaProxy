@@ -11,6 +11,7 @@ import {
   RetweetOutlined,
 } from '@ant-design/icons';
 
+import { subscriptionInboundIds } from '@/lib/clients/inbound-order';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { useSpeedFormatter } from '@/hooks/useSpeedUnit';
 import type { ClientSpeedEntry, InboundOption } from '@/hooks/useClients';
@@ -171,8 +172,9 @@ export const ClientInboundChips = memo(function ClientInboundChips({
     );
   };
 
-  const visible = ids.slice(0, chipLimit);
-  const overflow = ids.slice(chipLimit);
+  const ordered = subscriptionInboundIds(ids, inboundsById);
+  const visible = ordered.slice(0, chipLimit);
+  const overflow = ordered.slice(chipLimit);
   return (
     <div className="client-inbound-chips">
       {visible.map((id) => chip(id))}

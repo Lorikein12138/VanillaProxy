@@ -408,6 +408,7 @@ func (s *InboundService) annotateFallbackParents(db *gorm.DB, inbounds []*model.
 
 type InboundOption struct {
 	Id             int    `json:"id" example:"1"`
+	SubSortIndex   int    `json:"subSortIndex" example:"1"`
 	Remark         string `json:"remark" example:"VLESS-443"`
 	Tag            string `json:"tag" example:"in-443-tcp"`
 	Protocol       string `json:"protocol" example:"vless"`
@@ -478,6 +479,7 @@ func (s *InboundService) GetInboundCatalog(userID int) ([]runtime.RemoteInboundO
 type inboundOptionRow struct {
 	BandwidthNode     bandwidthInboundNode `gorm:"embedded"`
 	Id                int                  `gorm:"column:id"`
+	SubSortIndex      int                  `gorm:"column:sub_sort_index"`
 	Remark            string               `gorm:"column:remark"`
 	Tag               string               `gorm:"column:tag"`
 	Protocol          string               `gorm:"column:protocol"`
@@ -493,7 +495,7 @@ type inboundOptionRow struct {
 	Settings          string               `gorm:"column:settings"`
 }
 
-const inboundOptionColumns = "inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow, inbounds.snapshot_revision," + bandwidthInboundNodeColumns
+const inboundOptionColumns = "inbounds.id, inbounds.sub_sort_index, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, COALESCE(nodes.address, '') AS node_address, inbounds.disable_flow, inbounds.snapshot_revision," + bandwidthInboundNodeColumns
 
 // resolveInboundOptionRows fills hints for rows and rereads cache misses whole so
 // each row's metadata and hints share one revision.
@@ -574,6 +576,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		awgServer, tuicServer := h.serverBlocks()
 		out = append(out, InboundOption{
 			Id:                 r.Id,
+			SubSortIndex:       r.SubSortIndex,
 			Remark:             r.Remark,
 			Tag:                r.Tag,
 			Protocol:           r.Protocol,

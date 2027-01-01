@@ -60,39 +60,24 @@ export function retainedBandwidthNodeKeys(
   return policy?.proxyNodeKeys ?? policy?.accountNodeKeys;
 }
 
-// /nodes/list and /nodes/overview share the same tree. Match NodeList's
-// direct-parent grouping before selecting the nodes attached to this client.
+// Resolve labels without changing the order established by getBandwidthNodeKeys.
 export function bandwidthNodeFields(nodes: NodeRecord[], t: TFunction) {
-  const direct = new Map<string, number>();
-  nodes.forEach((node, index) => {
-    if (!node.transitive && node.guid && !direct.has(node.guid)) direct.set(node.guid, index);
-  });
-  const matched = new Map<string, { node: NodeRecord; rank: number; child: number }>();
-  nodes.forEach((node, index) => {
-    const rank = node.transitive ? (direct.get(node.parentGuid ?? '') ?? nodes.length) : index;
-    const entry = { node, rank, child: node.transitive ? index + 1 : 0 };
-    if (node.guid && !matched.has(`guid:${node.guid}`)) matched.set(`guid:${node.guid}`, entry);
-    if (!node.transitive) matched.set(`node:${node.id}`, entry);
-  });
-  const nodeField = (key: string) => {
-    const via = /^via:(\d+):(\d+)$/.exec(key);
-    const match = matched.get(via ? `node:${via[1]}` : key);
-    const node = match?.node;
-    const nodeLabel =
-      key === 'local' ? t('pages.clients.bandwidth.local') : node?.name || node?.address;
-    const label = via
-      ? t('pages.clients.bandwidth.nodeVia', { id: via[2], name: nodeLabel || via[1] })
-      : nodeLabel || key;
-    return {
-      key,
-      label,
-      address: node?.address,
-      rank: match?.rank ?? nodes.length + 1,
-      child: via && match ? nodes.length + 1 : (match?.child ?? 0),
-    };
-  };
+  const matched = new Map<string, NodeRecord>();
+  for (const node of nodes) {
+    if (node.guid && !matched.has(`guid:${node.guid}`)) matched.set(`guid:${node.guid}`, node);
+    if (!node.transitive) matched.set(`node:${node.id}`, node);
+  }
   return (keys: string[]) =>
-    keys.map(nodeField).sort((a, b) => a.rank - b.rank || a.child - b.child);
+    keys.map((key) => {
+      const via = /^via:(\d+):(\d+)$/.exec(key);
+      const node = matched.get(via ? `node:${via[1]}` : key);
+      const nodeLabel =
+        key === 'local' ? t('pages.clients.bandwidth.local') : node?.name || node?.address;
+      const label = via
+        ? t('pages.clients.bandwidth.nodeVia', { id: via[2], name: nodeLabel || via[1] })
+        : nodeLabel || key;
+      return { key, label, address: node?.address };
+    });
 }
 
 export function unmanagedBandwidthNodes(

@@ -128,6 +128,7 @@ export type TuicServerOption = z.infer<typeof TuicServerOptionSchema>;
 export const InboundOptionSchema = z
   .object({
     id: z.number(),
+    subSortIndex: z.number().int().optional(),
     remark: z.string().optional(),
     tag: z.string().optional(),
     protocol: z.string().optional(),

@@ -10,8 +10,8 @@ import { isRowInfoClick } from '@/pages/clients/rowClick';
 import type { InboundOption } from '@/hooks/useClients';
 
 const INBOUNDS: Record<number, InboundOption> = {
-  1: { id: 1, tag: 'in-vless', remark: 'DE', protocol: 'vless' },
-  2: { id: 2, tag: 'in-trojan', remark: 'NL', protocol: 'trojan' },
+  1: { id: 1, subSortIndex: 4, tag: 'in-vless', remark: 'DE', protocol: 'vless' },
+  2: { id: 2, subSortIndex: -1, tag: 'in-trojan', remark: 'NL', protocol: 'trojan' },
 };
 
 function Row({ onInfo }: { onInfo: () => void }) {
@@ -50,6 +50,14 @@ function setup() {
 }
 
 describe('clients row click opens the client info', () => {
+  it('splits visible and overflow chips after applying subscription order', async () => {
+    setup();
+    expect(screen.getByText('NL')).toBeTruthy();
+    expect(screen.queryByText('DE')).toBeNull();
+    await userEvent.click(screen.getByText('+1'));
+    expect(await screen.findByText('DE')).toBeTruthy();
+  });
+
   it('opens the info for a click on the row itself', async () => {
     const onInfo = setup();
     await userEvent.click(screen.getByText('alice@example.test'));
