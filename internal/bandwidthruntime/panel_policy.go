@@ -99,15 +99,29 @@ func (panel *PanelRuntime) HasBandwidthPeer(nodeKey string) bool {
 
 // BandwidthPeerReady requires both authenticated policy and live lease traffic.
 func (panel *PanelRuntime) BandwidthPeerReady(key, instance string) bool {
+	return instance != "" && panel.confirmedBandwidthProcess(key) == instance
+}
+
+// BandwidthPeerMismatch distinguishes an active policy on the wrong server
+// from a peer still waiting for a new exchange after a restart.
+func (panel *PanelRuntime) BandwidthPeerMismatch(key, instance string) bool {
+	confirmed := panel.confirmedBandwidthProcess(key)
+	return instance != "" && confirmed != "" && confirmed != instance
+}
+
+func (panel *PanelRuntime) confirmedBandwidthProcess(key string) string {
 	if !panel.HasBandwidthPeer(key) || panel.poller == nil {
-		return false
+		return ""
 	}
 	a := panel.automaticPolicy
 	id := a.cfg.panelPeers[key]
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	ack := a.ack[id]
-	return instance != "" && ack.instance == instance && ack.current && !ack.degraded && panel.poller.leaseExchangeReady(id, instance, time.Now())
+	if ack.current && !ack.degraded && panel.poller.leaseExchangeReady(id, ack.instance, time.Now()) {
+		return ack.instance
+	}
+	return ""
 }
 
 // ManagedNodeKeys returns the physical targets offered for client edits.

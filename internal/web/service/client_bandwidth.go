@@ -459,12 +459,15 @@ func clientBandwidthSettings(panel *bandwidthruntime.PanelRuntime, account bandw
 	slices.Sort(proxyKeys)
 	available, pending, unavailableNodeKeys := panel.ClientBandwidthPolicyReadiness(account)
 	for key := range associated {
-		if _, active := account.Attachments[key]; !active && account.Policy.NodeBitsPerSecond[key] > 0 {
+		_, active := account.Attachments[key]
+		conflict := panel.HasAutomaticBandwidthPolicy() && panel.BandwidthPeerMismatch(key, remoteBandwidthInstance(key))
+		if conflict || (!active && account.Policy.NodeBitsPerSecond[key] > 0) {
 			available = false
 			unavailableNodeKeys = append(unavailableNodeKeys, key)
 		}
 	}
 	slices.Sort(unavailableNodeKeys)
+	unavailableNodeKeys = slices.Compact(unavailableNodeKeys)
 	account.Policy.TotalMode = account.Policy.Mode()
 	return ClientBandwidthSettings{
 		ManagedNodeKeys:       panel.ManagedNodeKeys(),
@@ -502,7 +505,7 @@ func (ClientBandwidthService) Save(ctx context.Context, panel *bandwidthruntime.
 		for key := range associated {
 			// Disabled clients and inbounds have no live credentials in the
 			// inventory. Their saved caps still need a registered destination.
-			if panel.HasAutomaticBandwidthPolicy() && !panel.HasBandwidthPeer(key) &&
+			if panel.HasAutomaticBandwidthPolicy() && (!panel.HasBandwidthPeer(key) || panel.BandwidthPeerMismatch(key, remoteBandwidthInstance(key))) &&
 				((policy.TotalBitsPerSecond > 0 && policy.TotalBitsPerSecond != account.Policy.TotalBitsPerSecond) ||
 					(policy.NodeBitsPerSecond[key] > 0 && policy.NodeBitsPerSecond[key] != account.Policy.NodeBitsPerSecond[key])) {
 				return fmt.Errorf("bandwidth cannot be enforced on %s: enroll the node before setting a cap", key)
@@ -651,16 +654,20 @@ func validateBandwidthDestinations(panel *bandwidthruntime.PanelRuntime, nodes m
 
 // A live panel heartbeat can also expose a stale peer mapping after a
 // replacement. Never attach through another panel's successful exchange.
-func verifyBandwidthProcess(panel *bandwidthruntime.PanelRuntime, key string) error {
+func remoteBandwidthInstance(key string) string {
 	text, direct := strings.CutPrefix(key, "node:")
 	if !direct {
-		return nil
+		return ""
 	}
 	id, err := strconv.Atoi(text)
 	if err != nil {
-		return err
+		return ""
 	}
-	if instance := nodeInstances.current(id, time.Now()); instance != "" && !panel.BandwidthPeerReady(key, instance) {
+	return nodeInstances.current(id, time.Now())
+}
+
+func verifyBandwidthProcess(panel *bandwidthruntime.PanelRuntime, key string) error {
+	if instance := remoteBandwidthInstance(key); instance != "" && !panel.BandwidthPeerReady(key, instance) {
 		return fmt.Errorf("waiting for authenticated bandwidth policy and lease confirmation from %s", key)
 	}
 	return nil

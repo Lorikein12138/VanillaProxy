@@ -127,6 +127,9 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 	if !panel.BandwidthPeerReady(firstBandwidthKey, "enrolled-process") {
 		t.Fatal("a live authenticated exchange did not admit its node")
 	}
+	if panel.BandwidthPeerMismatch(firstBandwidthKey, "") || !panel.BandwidthPeerMismatch(firstBandwidthKey, "another-panel") {
+		t.Fatal("a missing heartbeat was confused with a verified process mismatch")
+	}
 	if panel.BandwidthPeerReady(firstBandwidthKey, "another-panel") {
 		t.Fatal("policy acknowledgement from a different process passed admission")
 	}
@@ -135,6 +138,9 @@ func TestAutomaticCapacityKeepsConfirmedLeasesOverTLS(t *testing.T) {
 	restarted.instance = "restarted"
 	auto.ack[nodeA] = restarted
 	auto.mu.Unlock()
+	if panel.BandwidthPeerMismatch(firstBandwidthKey, "restarted") {
+		t.Fatal("a pending grant from an old process was treated as a live conflict")
+	}
 	if panel.BandwidthPeerReady(firstBandwidthKey, "restarted") {
 		t.Fatal("a restarted node reused the previous process lease exchange")
 	}
