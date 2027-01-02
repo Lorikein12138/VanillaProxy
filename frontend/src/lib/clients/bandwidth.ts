@@ -15,6 +15,10 @@ export const defaultBandwidth: ClientBandwidthPolicy = {
   nodeBitsPerSecond: {},
 };
 
+function usesCustomEndpoint(inbound: InboundOption) {
+  return inbound.shareAddrStrategy === 'custom' && Boolean(inbound.shareAddr?.trim());
+}
+
 export function getBandwidthNodeKeys(
   inbounds: InboundOption[],
   inboundIds: number[],
@@ -28,14 +32,21 @@ export function getBandwidthNodeKeys(
     }
   }
   const accountOnlyKeys = new Set(proxyNodeKeys.filter((key) => !selectedKeys.has(key)));
-  const nodeKeys = new Set<string>();
-  // Inbound options follow subscription order. Rank each physical node by its
-  // first selected inbound, or by its first known inbound for proxy-only nodes.
+  // A forwarded link is listed at its entry's position but limited at its exit.
+  // Prefer the first attached direct link for each exit, keeping a relay as fallback.
+  const representative = new Map<string, InboundOption>();
   for (const inbound of inbounds) {
     const key = inbound.bandwidthNodeKey;
-    if (key && (inboundSet.has(inbound.id) || accountOnlyKeys.has(key))) {
-      nodeKeys.add(key);
+    if (!key || (!inboundSet.has(inbound.id) && !accountOnlyKeys.has(key))) continue;
+    const current = representative.get(key);
+    if (!current || (usesCustomEndpoint(current) && !usesCustomEndpoint(inbound))) {
+      representative.set(key, inbound);
     }
+  }
+  const nodeKeys = new Set<string>();
+  for (const inbound of inbounds) {
+    const key = inbound.bandwidthNodeKey;
+    if (key && representative.get(key) === inbound) nodeKeys.add(key);
   }
   for (const key of proxyNodeKeys) nodeKeys.add(key);
   return nodeKeys;
