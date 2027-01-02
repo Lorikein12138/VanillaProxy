@@ -131,7 +131,14 @@ func TestGetInboundsAndOptionsRespectInboundListOrder(t *testing.T) {
 			t.Fatalf("GetInboundOptions: %v", err)
 		}
 		got := make([]int, 0, len(list))
+		priorities := make(map[int]int)
+		for _, inbound := range []*model.Inbound{a, b, c, d} {
+			priorities[inbound.Id] = inbound.SubSortIndex
+		}
 		for _, option := range list {
+			if option.SubSortIndex != priorities[option.Id] {
+				t.Fatalf("incorrect subscription order for inbound %d: %d", option.Id, option.SubSortIndex)
+			}
 			got = append(got, option.Id)
 		}
 		if !slices.Equal(got, want) {

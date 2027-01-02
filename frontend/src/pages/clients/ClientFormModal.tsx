@@ -26,6 +26,7 @@ import { FormProvider, useForm, useWatch, type FieldPath } from 'react-hook-form
 
 import { deriveWireguardPublicKey, HttpUtil, IntlUtil, RandomUtil, Wireguard } from '@/utils';
 import { delayedDaysFromExpiry, delayedExpiry } from '@/lib/clients/delayed-start';
+import { subscriptionInboundIds } from '@/lib/clients/inbound-order';
 import { formatInboundLabel } from '@/lib/inbounds/label';
 import { generateMtprotoSecret } from '@/lib/xray/inbound-defaults';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
@@ -636,6 +637,15 @@ export default function ClientFormModal({
       setAutomaticClientValue('secret', generateMtprotoSecret(mtprotoDomain));
     }
   }, [showMtproto, secret, mtprotoDomain, setAutomaticClientValue]);
+
+  const selectedInboundIds = useMemo(
+    () =>
+      subscriptionInboundIds(
+        inboundIds || [],
+        Object.fromEntries((inbounds || []).map((ib) => [ib.id, ib])),
+      ),
+    [inboundIds, inbounds],
+  );
 
   const inboundOptions = useMemo(
     () =>
@@ -1479,7 +1489,7 @@ export default function ClientFormModal({
                           id={`${uid}-inbounds`}
                           mode="multiple"
                           tagRender={selectTagRender}
-                          value={inboundIds}
+                          value={selectedInboundIds}
                           onChange={handleInboundChange}
                           options={inboundOptions}
                           placeholder={t('pages.clients.selectInbound')}

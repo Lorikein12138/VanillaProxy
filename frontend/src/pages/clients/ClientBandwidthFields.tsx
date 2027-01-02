@@ -124,8 +124,8 @@ export default function ClientBandwidthFields({
   if (loadingNodes && !fetchedNodes && [...nodeKeys].some((key) => key !== 'local')) {
     return <Spin />;
   }
-  const orderedFields = bandwidthNodeFields(nodes, t);
-  const nodeFields = orderedFields([...nodeKeys]);
+  const fieldsForKeys = bandwidthNodeFields(nodes, t);
+  const nodeFields = fieldsForKeys([...nodeKeys]);
   const labels = new Set<string>();
   const duplicates = new Set<string>();
   for (const { label } of nodeFields) {
@@ -142,7 +142,7 @@ export default function ClientBandwidthFields({
   const mode = bandwidthTotalMode(policy);
   const pending = policy.pending;
   const blocked = blockedNodeKeys.length > 0;
-  const uncovered = orderedFields(
+  const uncovered = fieldsForKeys(
     blocked ? blockedNodeKeys : (policy.unavailableNodeKeys ?? []),
   ).map(({ key, label, address }) =>
     nodeFields.some((other) => other.key !== key && other.label === label)

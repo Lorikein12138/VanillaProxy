@@ -5088,6 +5088,10 @@ export const SCHEMAS: Record<string, unknown> = {
       "ssMethod": {
         "type": "string"
       },
+      "subSortIndex": {
+        "example": 1,
+        "type": "integer"
+      },
       "tag": {
         "example": "in-443-tcp",
         "type": "string"
@@ -5136,6 +5140,7 @@ export const SCHEMAS: Record<string, unknown> = {
       "protocol",
       "remark",
       "ssMethod",
+      "subSortIndex",
       "tag",
       "tlsFlowCapable"
     ],

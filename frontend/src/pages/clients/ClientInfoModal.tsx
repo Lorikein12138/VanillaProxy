@@ -12,6 +12,7 @@ import {
 } from '@ant-design/icons';
 
 import { ClipboardManager, FileManager, HttpUtil, IntlUtil, SizeFormatter } from '@/utils';
+import { subscriptionInboundIds } from '@/lib/clients/inbound-order';
 import { formatInboundLabel, formatTunnelConfigMeta } from '@/lib/inbounds/label';
 import { delayedStartText } from '@/lib/clients/delayed-start';
 import { normalizeClientIps, type ClientIpInfo } from '@/lib/clients/ip-log';
@@ -525,7 +526,7 @@ export default function ClientInfoModal({
                 <dt>{t('pages.clients.attachedInbounds')}</dt>
                 <dd>
                   {(() => {
-                    const ids = client.inboundIds || [];
+                    const ids = subscriptionInboundIds(client.inboundIds || [], inboundsById);
                     if (ids.length === 0) return <span className="hint">—</span>;
                     const visible = ids.slice(0, INBOUND_CHIP_LIMIT);
                     const overflow = ids.slice(INBOUND_CHIP_LIMIT);

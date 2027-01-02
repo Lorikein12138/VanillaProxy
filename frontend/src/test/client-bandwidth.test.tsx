@@ -5,6 +5,7 @@ import { useState, type ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { keys } from '@/api/queryKeys';
+import { subscriptionInbounds } from '@/lib/clients/inbound-order';
 import { ThemeProvider } from '@/hooks/useTheme';
 import { AntdRootConfig } from '@/i18n/AntdRootConfig';
 import ClientFormModal from '@/pages/clients/ClientFormModal';
@@ -186,15 +187,18 @@ describe('client bandwidth policy', () => {
   it.each([
     ['create', undefined],
     ['edit', ['node:36', 'local', 'guid:second', 'via:12:21', 'node:12', 'node:10', 'node:99']],
-  ] as const)('follows the Nodes page order during %s', (_mode, accountNodeKeys) => {
+  ] as const)('uses subscription order during %s', (_mode, accountNodeKeys) => {
     renderWithProviders(
       <ClientBandwidthFields
         policy={{ ...policy, accountNodeKeys: accountNodeKeys && [...accountNodeKeys] }}
-        inbounds={[36, 33, 31, 35, 32, 34, 31].map((node, id) => ({
-          id,
-          bandwidthNodeKey: `node:${node}`,
-        }))}
-        inboundIds={[0, 1, 2, 3, 4, 5, 6]}
+        inbounds={subscriptionInbounds(
+          [36, 33, 31, 35, 32, 34, 31].map((node, id) => ({
+            id,
+            subSortIndex: id === 6 ? -1 : 1,
+            bandwidthNodeKey: `node:${node}`,
+          })),
+        )}
+        inboundIds={[6, 5, 4, 3, 2, 1, 0]}
         loading={false}
         disabled={false}
         onRetry={vi.fn()}
@@ -202,14 +206,15 @@ describe('client bandwidth policy', () => {
       />,
     );
     expect(screen.getAllByRole('spinbutton').map((field) => field.id.split('-').at(-1))).toEqual([
-      ...(accountNodeKeys ? ['node:10', 'guid:second', 'node:12', 'via:12:21'] : []),
       'node:31',
-      'node:32',
-      'node:33',
-      'node:34',
-      'node:35',
       'node:36',
-      ...(accountNodeKeys ? ['local', 'node:99'] : []),
+      'node:33',
+      'node:35',
+      'node:32',
+      'node:34',
+      ...(accountNodeKeys
+        ? ['local', 'guid:second', 'via:12:21', 'node:12', 'node:10', 'node:99']
+        : []),
     ]);
   });
 
@@ -233,7 +238,7 @@ describe('client bandwidth policy', () => {
     expect(visible()).toEqual(['node:31']);
     editRate(screen.getByRole('spinbutton', { name: 'TRI-01' }), '4');
     filter('global');
-    expect(visible()).toEqual(['node:35', 'node:36']);
+    expect(visible()).toEqual(['node:36', 'node:35']);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Only capped nodes' }));
     expect(visible()).toEqual(['node:36']);
     const rate = screen.getByRole('spinbutton', { name: 'GLOBAL-02' });
@@ -244,7 +249,7 @@ describe('client bandwidth policy', () => {
     filter('missing');
     expect(screen.getByText('No nodes match these filters.')).toBeTruthy();
     filter('');
-    expect(visible()).toEqual(['node:31', 'node:36']);
+    expect(visible()).toEqual(['node:36', 'node:31']);
     filter('GLOBAL');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(close).toHaveBeenCalledWith(false));
@@ -480,7 +485,7 @@ describe('client bandwidth policy', () => {
     const pending = 'Policy saved. Waiting for node synchronization or leases to take effect.';
     expect(screen.getByText(pending)).toBeTruthy();
     expect(
-      screen.getByText(/TRANSFER, Node 21 via TRANSFER, Local panel, guid:unknown/),
+      screen.getByText(/Local panel, TRANSFER, Node 21 via TRANSFER, guid:unknown/),
     ).toBeTruthy();
     saved.pending = false;
     saved.unavailableNodeKeys = ['node:12'];

@@ -1399,6 +1399,7 @@ export const EXAMPLES: Record<string, unknown> = {
     "shareAddr": "",
     "shareAddrStrategy": "",
     "ssMethod": "",
+    "subSortIndex": 1,
     "tag": "in-443-tcp",
     "tlsFlowCapable": true,
     "tlsServerName": "",
