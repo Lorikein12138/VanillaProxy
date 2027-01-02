@@ -100,11 +100,26 @@ func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecor
 	row.ResetMax = incoming.ResetMax
 	// Guarded like Group and AdTag: a node snapshot rebuilt from settings that
 	// predate the cycle would otherwise silently erase it.
+	// Do not interpret a clock chosen after its wall time as a missed reset.
+	if (incoming.TrafficReset != "" && incoming.TrafficReset != row.TrafficReset) ||
+		(incoming.TrafficResetDay > 0 && incoming.TrafficResetDay != row.TrafficResetDay) ||
+		(incoming.TrafficResetTime != "" && incoming.TrafficResetTime != row.TrafficResetTime && (incoming.TrafficResetTime != "00:00:00" || row.TrafficResetTime != "")) {
+		row.TrafficResetSince = time.Now().UnixMilli()
+	}
 	if incoming.TrafficReset != "" {
 		row.TrafficReset = incoming.TrafficReset
 	}
 	if incoming.TrafficResetDay > 0 {
 		row.TrafficResetDay = incoming.TrafficResetDay
+	}
+	if incoming.TrafficResetTime != "" {
+		row.TrafficResetTime = incoming.TrafficResetTime
+	}
+	if incoming.RenewalTime != "" || incoming.KeepTrafficOnRenew != nil {
+		row.RenewalTime = incoming.RenewalTime
+	}
+	if incoming.KeepTrafficOnRenew != nil {
+		row.KeepTrafficOnRenew = incoming.KeepTrafficOnRenew
 	}
 	if incoming.CreatedAt > 0 && (row.CreatedAt == 0 || incoming.CreatedAt < row.CreatedAt) {
 		row.CreatedAt = incoming.CreatedAt
@@ -119,6 +134,8 @@ func dropPushedAway(row, before, now *model.ClientRecord) {
 		before, now string
 	}{
 		{&row.Reverse, before.Reverse, now.Reverse},
+		{&row.RenewalTime, before.RenewalTime, now.RenewalTime},
+		{&row.TrafficResetTime, before.TrafficResetTime, now.TrafficResetTime},
 		{&row.Group, before.Group, now.Group},
 		{&row.AdTag, before.AdTag, now.AdTag},
 		{&row.ForwardedPorts, before.ForwardedPorts, now.ForwardedPorts},

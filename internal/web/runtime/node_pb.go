@@ -673,6 +673,15 @@ func ClientToProto(c model.Client) *nodepb.Client {
 	if c.TrafficResetDay != 0 {
 		out.TrafficResetDay = ptrInt32(c.TrafficResetDay)
 	}
+	if c.TrafficResetTime != "" {
+		out.TrafficResetTime = ptrStr(c.TrafficResetTime)
+	}
+	if c.RenewalTime != "" {
+		out.RenewalTime = ptrStr(c.RenewalTime)
+	}
+	if c.KeepTrafficOnRenew != nil {
+		out.KeepTrafficOnRenew = ptrBool(*c.KeepTrafficOnRenew)
+	}
 	if c.CreatedAt != 0 {
 		out.CreatedAt = ptrInt64(c.CreatedAt)
 	}
@@ -832,6 +841,15 @@ func ClientJSONToProto(raw json.RawMessage) (*nodepb.Client, error) {
 	}
 	if _, ok := hasJSONKey(keys, "trafficResetDay"); ok {
 		out.TrafficResetDay = ptrInt32(c.TrafficResetDay)
+	}
+	if _, ok := hasJSONKey(keys, "trafficResetTime"); ok {
+		out.TrafficResetTime = ptrStr(c.TrafficResetTime)
+	}
+	if _, ok := hasJSONKey(keys, "renewalTime"); ok {
+		out.RenewalTime = ptrStr(c.RenewalTime)
+	}
+	if _, ok := hasJSONKey(keys, "keepTrafficOnRenew"); ok {
+		out.KeepTrafficOnRenew = c.KeepTrafficOnRenew
 	}
 	if _, ok := hasJSONKey(keys, "created_at"); ok {
 		out.CreatedAt = ptrInt64(c.CreatedAt)
@@ -1019,6 +1037,18 @@ func ClientFromProto(pb *nodepb.Client) (model.Client, int, []string) {
 	if pb.TrafficResetDay != nil {
 		c.TrafficResetDay = int(*pb.TrafficResetDay)
 		present = append(present, "trafficResetDay")
+	}
+	if pb.TrafficResetTime != nil {
+		c.TrafficResetTime = *pb.TrafficResetTime
+		present = append(present, "trafficResetTime")
+	}
+	if pb.RenewalTime != nil {
+		c.RenewalTime = *pb.RenewalTime
+		present = append(present, "renewalTime")
+	}
+	if pb.KeepTrafficOnRenew != nil {
+		c.KeepTrafficOnRenew = ptrBool(*pb.KeepTrafficOnRenew)
+		present = append(present, "keepTrafficOnRenew")
 	}
 	if pb.CreatedAt != nil {
 		c.CreatedAt = *pb.CreatedAt

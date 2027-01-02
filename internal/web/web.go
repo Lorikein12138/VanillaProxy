@@ -396,8 +396,9 @@ func (s *Server) startTask(restartXray bool, loc *time.Location, awgJob *job.Amn
 	s.alignResetZones()
 	// At once, for a period that began while the panel was down, and before a node reports what it did then.
 	resetJob := job.NewPeriodicTrafficResetJob(loc)
+	context.AfterFunc(s.ctx, service.RegisterSubDataInvalidator(resetJob.SchedulesChanged))
 	common.GoRecover("missed-traffic-resets", gateDatabaseJob(resetJob).Run)
-	_, _ = s.cron.AddJob(cadenceTrafficResets, resetJob)
+	_, _ = s.cron.AddJob("@every 1s", resetJob)
 
 	// Check whether xray is running every second
 	_, _ = s.cron.AddJob(cadenceXrayRunning, job.NewCheckXrayRunningJob())

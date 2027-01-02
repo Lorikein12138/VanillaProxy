@@ -109,6 +109,17 @@ func fillAbsentClientFields(rec *model.ClientRecord, updated *model.Client, limi
 	if !keys.has("trafficResetDay") {
 		updated.TrafficResetDay = stored.TrafficResetDay
 	}
+	if !keys.has("trafficResetTime") {
+		updated.TrafficResetTime = stored.TrafficResetTime
+	}
+	if !keys.has("renewalTime") {
+		updated.RenewalTime = stored.RenewalTime
+	}
+	if !keys.has("keepTrafficOnRenew") {
+		updated.KeepTrafficOnRenew = stored.KeepTrafficOnRenew
+	} else if updated.KeepTrafficOnRenew == nil {
+		updated.KeepTrafficOnRenew = new(bool)
+	}
 	if !keys.has("adTag") {
 		updated.AdTag = stored.AdTag
 	}

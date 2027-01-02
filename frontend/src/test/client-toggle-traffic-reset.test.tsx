@@ -12,9 +12,13 @@ afterEach(() => {
 });
 
 describe('client enable toggle', () => {
-  it.each([false, true])(
-    'preserves the hydrated traffic reset cycle when enable=%s',
-    async (enable) => {
+  it.each([
+    { enable: false, keep: true, expected: true },
+    { enable: true, keep: true, expected: true },
+    { enable: true, keep: null, expected: false },
+  ])(
+    'preserves the hydrated traffic reset cycle when enable=$enable and keep=$keep',
+    async ({ enable, keep, expected }) => {
       const email = 'scheduled@example.com';
       vi.spyOn(HttpUtil, 'get').mockResolvedValue(
         new Msg(true, '', {
@@ -23,9 +27,12 @@ describe('client enable toggle', () => {
             enable: !enable,
             trafficReset: 'monthly',
             trafficResetDay: 15,
+            trafficResetTime: '23:12:05',
+            keepTrafficOnRenew: keep,
             reset: 0,
             resetDay: 0,
             resetWeekday: 7,
+            renewalTime: '11:22:33',
             resetMax: 3,
           },
           inboundIds: [],
@@ -58,9 +65,12 @@ describe('client enable toggle', () => {
           enable,
           trafficReset: 'monthly',
           trafficResetDay: 15,
+          trafficResetTime: '23:12:05',
+          keepTrafficOnRenew: expected,
           reset: 0,
           resetDay: 0,
           resetWeekday: 7,
+          renewalTime: '11:22:33',
           resetMax: 3,
         }),
         { headers: { 'Content-Type': 'application/json' } },

@@ -326,6 +326,9 @@ message Client {
   optional int64 created_at = 35;
   optional int64 updated_at = 36;
   optional int32 limit_hwid = 37;
+  optional string traffic_reset_time = 38;
+  optional string renewal_time = 39;
+  optional bool keep_traffic_on_renew = 40;
 }
 
 message ClientPortableTraffic {

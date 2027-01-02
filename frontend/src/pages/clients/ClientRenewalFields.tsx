@@ -2,14 +2,19 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { useQuery } from '@tanstack/react-query';
-import { Button, Col, Form, InputNumber, Select, Space, Typography } from 'antd';
+import { Button, Col, Form, InputNumber, Select, Space, Switch, Typography } from 'antd';
 
 import { FormField } from '@/components/form/rhf';
 import { ClientRenewalPreviewSchema } from '@/generated/zod';
 import { HttpUtil } from '@/utils';
 import type { ClientFormValues } from '@/schemas/client';
+import { renewalClock } from '@/schemas/primitives/client-schedule';
+import ClientScheduleTimeField from './ClientScheduleTimeField';
 
-type RenewalFields = Pick<ClientFormValues, 'reset' | 'resetDay' | 'resetWeekday' | 'resetMax'>;
+type RenewalFields = Pick<
+  ClientFormValues,
+  'reset' | 'resetDay' | 'resetWeekday' | 'resetMax' | 'keepTrafficOnRenew' | 'renewalTime'
+>;
 type RenewalMode = 'none' | 'interval' | 'weekly' | 'monthly';
 
 function RenewalDate({ value }: { value: string }) {
@@ -44,12 +49,13 @@ export default function ClientRenewalFields({
   const formId = useId();
   const modeId = 'client-renewal-mode-' + formId;
   const { control, setValue } = useFormContext<RenewalFields>();
-  const [reset, resetDay, resetWeekday, resetMax] = useWatch({
+  const [reset, resetDay, resetWeekday, resetMax, keepTrafficOnRenew, renewalTime] = useWatch({
     control,
-    name: ['reset', 'resetDay', 'resetWeekday', 'resetMax'],
+    name: ['reset', 'resetDay', 'resetWeekday', 'resetMax', 'keepTrafficOnRenew', 'renewalTime'],
   });
   const mode: RenewalMode =
     resetDay > 0 ? 'monthly' : resetWeekday > 0 ? 'weekly' : reset > 0 ? 'interval' : 'none';
+  const calendar = mode === 'weekly' || mode === 'monthly';
   const request = useMemo(
     () => ({
       expiryTime,
@@ -57,9 +63,10 @@ export default function ClientRenewalFields({
       resetDay: resetDay || 0,
       resetWeekday: resetWeekday || 0,
       resetMax: resetMax || 0,
+      renewalTime: renewalClock(renewalTime, calendar),
       resetCount,
     }),
-    [expiryTime, reset, resetDay, resetWeekday, resetMax, resetCount],
+    [expiryTime, reset, resetDay, resetWeekday, resetMax, resetCount, calendar, renewalTime],
   );
   const [debounced, setDebounced] = useState(request);
   useEffect(() => {
@@ -154,6 +161,11 @@ export default function ClientRenewalFields({
       )}
       {mode !== 'none' && (
         <Col xs={24} md={bulk ? 24 : 12}>
+          <ClientScheduleTimeField name="renewalTime" optional={mode === 'interval'} />
+        </Col>
+      )}
+      {mode !== 'none' && (
+        <Col xs={24} md={bulk ? 24 : 12}>
           <FormField
             name="resetMax"
             label={t('pages.clients.renewMax')}
@@ -165,13 +177,28 @@ export default function ClientRenewalFields({
         </Col>
       )}
       {mode !== 'none' && (
+        <Col xs={24} md={bulk ? 24 : 12}>
+          <FormField
+            name="keepTrafficOnRenew"
+            label={t('pages.clients.resetOnRenew')}
+            valueProp="checked"
+            transform={{ input: (v) => !v, output: (v) => !v }}
+          >
+            <Switch />
+          </FormField>
+        </Col>
+      )}
+      {mode !== 'none' && (
         <Col span={24}>
           <Typography.Paragraph type="secondary">
             {mode === 'interval'
               ? t('pages.clients.renewIntervalDesc')
               : mode === 'weekly'
                 ? t('pages.clients.renewWeeklyDesc')
-                : t('pages.clients.renewScheduleDesc')}
+                : t('pages.clients.renewScheduleDesc')}{' '}
+            {keepTrafficOnRenew
+              ? t('pages.clients.renewKeepTrafficDesc')
+              : t('pages.clients.renewResetTrafficDesc')}
           </Typography.Paragraph>
           {query.isError && request === debounced && (
             <Typography.Paragraph type="warning">
@@ -196,22 +223,9 @@ export default function ClientRenewalFields({
                   {t('pages.clients.renewFirstUse')}
                 </Typography.Text>
               ) : expiryTime === 0 ? (
-                <>
-                  <Typography.Text type="warning">
-                    {t('pages.clients.renewNeedsExpiry')}
-                  </Typography.Text>
-                  {preview.suggestedExpiryTime > 0 && (
-                    <Button
-                      style={{ maxWidth: '100%', height: 'auto', whiteSpace: 'normal' }}
-                      onClick={() => setExpiry(preview.suggestedExpiryTime)}
-                    >
-                      <span>
-                        {t('pages.clients.renewSetExpiry')}:{' '}
-                        <RenewalDate value={preview.suggestedExpiry} />
-                      </span>
-                    </Button>
-                  )}
-                </>
+                <Typography.Text type="warning">
+                  {t('pages.clients.renewNeedsExpiry')}
+                </Typography.Text>
               ) : (
                 <>
                   <Typography.Text>
@@ -237,6 +251,21 @@ export default function ClientRenewalFields({
                   )}
                 </>
               )}
+              {!delayedStart &&
+                !preview.delayedStart &&
+                preview.suggestedExpiryTime > 0 &&
+                Math.floor(preview.suggestedExpiryTime / 1000) !==
+                  Math.floor(expiryTime / 1000) && (
+                  <Button
+                    style={{ maxWidth: '100%', height: 'auto', whiteSpace: 'normal' }}
+                    onClick={() => setExpiry(preview.suggestedExpiryTime)}
+                  >
+                    <span>
+                      {t('pages.clients.renewSetExpiry')}:{' '}
+                      <RenewalDate value={preview.suggestedExpiry} />
+                    </span>
+                  </Button>
+                )}
             </Space>
           )}
         </Col>

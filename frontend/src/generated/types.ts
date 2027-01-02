@@ -630,11 +630,13 @@ export interface Client {
   group?: string;
   id?: string;
   keepAlive?: number | string;
+  keepTrafficOnRenew?: boolean | null;
   limitIp: number;
   password?: string;
   preSharedKey?: string;
   privateKey?: string;
   publicKey?: string;
+  renewalTime?: string;
   reset: number;
   resetDay: number;
   resetMax: number;
@@ -647,6 +649,7 @@ export interface Client {
   totalGB: number;
   trafficReset?: string;
   trafficResetDay?: number;
+  trafficResetTime?: string;
   updated_at?: number;
   wgDeviceLimit?: number;
   wireguardDevices?: WireguardDevice[];
@@ -718,12 +721,14 @@ export interface ClientRecord {
   group: string;
   id: number;
   keepAlive: number | string;
+  keepTrafficOnRenew?: boolean | null;
   limitHwid: number;
   limitIp: number;
   password: string;
   preSharedKey: string;
   privateKey: string;
   publicKey: string;
+  renewalTime?: string;
   reset: number;
   resetDay: number;
   resetMax: number;
@@ -736,6 +741,7 @@ export interface ClientRecord {
   totalGB: number;
   trafficReset: string;
   trafficResetDay: number;
+  trafficResetTime?: string;
   updatedAt: number;
   uuid: string;
   wgDeviceLimit: number;
@@ -756,6 +762,7 @@ export interface ClientRenewalPreview {
 
 export interface ClientRenewalPreviewRequest {
   expiryTime: number;
+  renewalTime?: string;
   reset: number;
   resetCount: number;
   resetDay: number;
@@ -775,8 +782,10 @@ export interface ClientSlim {
   expiryTime: number;
   group?: string;
   inboundIds: number[];
+  keepTrafficOnRenew?: boolean | null;
   limitHwid: number;
   limitIp: number;
+  renewalTime?: string;
   reset: number;
   resetDay: number;
   resetMax: number;

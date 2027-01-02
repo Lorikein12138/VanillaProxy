@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { InboundClientScheduleSchema } from '@/schemas/primitives/client-schedule';
 
 // Hysteria inbound. Each client supplies an `auth` token instead of a
 // UUID/password. xray-core builds version 2 only — it answers anything else
@@ -17,7 +18,7 @@ export const HysteriaClientSchema = z.object({
     .default(0),
   subId: z.string().default(''),
   comment: z.string().default(''),
-  reset: z.number().int().min(0).default(0),
+  ...InboundClientScheduleSchema.shape,
   created_at: z.number().int().optional(),
   updated_at: z.number().int().optional(),
 });

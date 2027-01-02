@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { InboundClientScheduleSchema } from '@/schemas/primitives/client-schedule';
 
 import { VmessSecuritySchema } from '../shared/vmess';
 
@@ -17,7 +18,7 @@ export const VmessClientSchema = z.object({
     .default(0),
   subId: z.string().default(''),
   comment: z.string().default(''),
-  reset: z.number().int().min(0).default(0),
+  ...InboundClientScheduleSchema.shape,
   created_at: z.number().int().optional(),
   updated_at: z.number().int().optional(),
 });

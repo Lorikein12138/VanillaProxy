@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { InboundClientScheduleSchema } from '@/schemas/primitives/client-schedule';
 
 import { FlowSchema, SniffingSchema } from '@/schemas/primitives';
 
@@ -25,7 +26,7 @@ export const VlessClientSchema = z.object({
     .default(0),
   subId: z.string().default(''),
   comment: z.string().default(''),
-  reset: z.number().int().min(0).default(0),
+  ...InboundClientScheduleSchema.shape,
   reverse: z
     .object({
       tag: z.string(),

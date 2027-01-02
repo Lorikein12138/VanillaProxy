@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { InboundClientScheduleSchema } from '@/schemas/primitives/client-schedule';
 
 export const TrojanFallbackSchema = z.object({
   name: z.string().default(''),
@@ -22,7 +23,7 @@ export const TrojanClientSchema = z.object({
     .default(0),
   subId: z.string().default(''),
   comment: z.string().default(''),
-  reset: z.number().int().min(0).default(0),
+  ...InboundClientScheduleSchema.shape,
   created_at: z.number().int().optional(),
   updated_at: z.number().int().optional(),
 });

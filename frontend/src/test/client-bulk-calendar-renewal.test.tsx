@@ -1,3 +1,4 @@
+import '@testing-library/jest-dom/vitest';
 import { expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 
@@ -42,6 +43,7 @@ it('keeps bulk renewal disabled by default and requires explicit cutoff selectio
     );
     fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
     const mode = screen.getByLabelText('Auto renewal');
+    expect(screen.queryByLabelText('Reset time')).toBeNull();
     expect(mode.closest('.ant-select')?.textContent).toContain('Disabled');
     expect(post.mock.calls.some(([url]) => url === '/panel/api/clients/renewalPreview')).toBe(
       false,
@@ -54,12 +56,27 @@ it('keeps bulk renewal disabled by default and requires explicit cutoff selectio
             reset: 0,
             resetDay: 0,
             resetWeekday: 0,
+            keepTrafficOnRenew: false,
+            trafficResetTime: '00:00:00',
             expiryTime: 0,
           }),
         }),
       ]),
     );
     chooseSelectOption(mode.id, 'Calendar weekly');
+    expect(screen.getByLabelText('Renewal time')).toHaveValue('00:00:00');
+    const resetOnRenew = screen.getByLabelText('Reset traffic on renewal');
+    expect(resetOnRenew).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(resetOnRenew);
+    chooseSelectOption(screen.getByLabelText('Traffic Reset').id, 'Monthly');
+    const clock = screen.getByLabelText('Reset time');
+    expect(clock).toHaveValue('00:00:00');
+    fireEvent.mouseDown(clock);
+    fireEvent.click(clock);
+    const second = document.querySelector('[data-type="second"] [data-value="45"]');
+    if (!second) throw new Error('Missing reset time seconds');
+    fireEvent.click(second);
+    fireEvent.blur(clock);
     await waitFor(() => expect(document.body.textContent).toContain('An expiry must be set'));
     await submit();
     await waitFor(() =>
@@ -69,6 +86,11 @@ it('keeps bulk renewal disabled by default and requires explicit cutoff selectio
             reset: 0,
             resetDay: 0,
             resetWeekday: 1,
+            keepTrafficOnRenew: true,
+            trafficReset: 'monthly',
+            trafficResetDay: 1,
+            trafficResetTime: '00:00:45',
+            renewalTime: '00:00:00',
             expiryTime: 0,
           }),
         }),
@@ -87,6 +109,7 @@ it('keeps bulk renewal disabled by default and requires explicit cutoff selectio
         }),
       ]),
     );
+    expect(screen.queryByRole('button', { name: /Set first cycle cutoff/ })).toBeNull();
     const label = Array.from(document.querySelectorAll('.ant-form-item-label label')).find(
       (el) => el.textContent === 'Start After First Use',
     );

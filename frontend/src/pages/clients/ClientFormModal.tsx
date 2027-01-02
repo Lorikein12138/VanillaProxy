@@ -46,7 +46,8 @@ import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/compon
 import { FormField, rhfZodValidate } from '@/components/form/rhf';
 import ClientHwidListModal from '@/components/clients/ClientHwidList';
 import ClientUsageHistoryModal from '@/components/clients/ClientUsageHistoryModal';
-import { TLS_FLOW_CONTROL, TRAFFIC_RESETS } from '@/schemas/primitives';
+import { TLS_FLOW_CONTROL } from '@/schemas/primitives';
+import { clientSchedule } from '@/schemas/primitives/client-schedule';
 import {
   OptionalAmneziaWGKeepAliveInputSchema,
   OptionalNumericKeepAliveInputSchema,
@@ -60,6 +61,7 @@ import type {
 } from '@/hooks/useClients';
 import { useFail2banStatusQuery, getLimitIpNotice } from '@/api/queries/useFail2banStatusQuery';
 import ClientRenewalFields from './ClientRenewalFields';
+import ClientTrafficResetFields from './ClientTrafficResetFields';
 import ClientBandwidthFields from './ClientBandwidthFields';
 import {
   defaultBandwidth,
@@ -174,12 +176,7 @@ const EMPTY: Values = {
   expiryDate: 0,
   delayedStart: false,
   delayedDays: 0,
-  reset: 0,
-  resetDay: 0,
-  resetWeekday: 0,
-  resetMax: 0,
-  trafficReset: 'never' as const,
-  trafficResetDay: 1,
+  ...clientSchedule(),
   limitIp: 0,
   limitHwid: 0,
   wgDeviceLimit: 5,
@@ -272,12 +269,7 @@ function clientPolicySeed(source: ClientRecord, attachedIds: number[]) {
         ? 'auto'
         : source.security,
     totalGB: bytesToGB(source.totalGB || 0),
-    reset: Number(source.reset) || 0,
-    resetDay: Number(source.resetDay) || 0,
-    resetWeekday: Number(source.resetWeekday) || 0,
-    resetMax: Number(source.resetMax) || 0,
-    trafficReset: (source.trafficReset as ClientFormValues['trafficReset']) || 'never',
-    trafficResetDay: Number(source.trafficResetDay) || 1,
+    ...clientSchedule(source),
     limitIp: source.limitIp || 0,
     limitHwid: source.limitHwid || 0,
     wgDeviceLimit: source.wgDeviceLimit || 5,
@@ -329,7 +321,6 @@ export default function ClientFormModal({
   const secret = useWatch({ control: methods.control, name: 'secret' });
   const email = useWatch({ control: methods.control, name: 'email' });
   const uuid = useWatch({ control: methods.control, name: 'uuid' });
-  const trafficReset = useWatch({ control: methods.control, name: 'trafficReset' });
   const password = useWatch({ control: methods.control, name: 'password' });
   const subId = useWatch({ control: methods.control, name: 'subId' });
   const limitHwid = useWatch({ control: methods.control, name: 'limitHwid' });
@@ -932,33 +923,7 @@ export default function ClientFormModal({
       methods.clearErrors('wgKeepAlive');
     }
     const schema = isEdit ? ClientFormSchema : ClientCreateFormSchema;
-    const validated = schema.safeParse({
-      email: values.email,
-      subId: values.subId,
-      uuid: values.uuid,
-      password: values.password,
-      auth: values.auth,
-      flow: values.flow,
-      security: values.security,
-      clientHostRuleIds: values.clientHostRuleIds,
-      reverseTag: values.reverseTag,
-      totalGB: values.totalGB,
-      delayedStart: values.delayedStart,
-      delayedDays: values.delayedDays,
-      reset: values.reset,
-      resetDay: values.resetDay,
-      resetWeekday: values.resetWeekday,
-      resetMax: values.resetMax,
-      trafficReset: values.trafficReset,
-      trafficResetDay: values.trafficResetDay,
-      limitIp: values.limitIp,
-      limitHwid: values.limitHwid,
-      tgId: values.tgId,
-      group: values.group,
-      comment: values.comment,
-      enable: values.enable,
-      inboundIds: values.inboundIds,
-    });
+    const validated = schema.safeParse(values);
     if (!validated.success) {
       const issue = validated.error.issues[0];
       messageApi.error(t(issue?.message ?? 'somethingWentWrong'));
@@ -985,12 +950,7 @@ export default function ClientFormModal({
         : [],
       totalGB: totalBytes,
       expiryTime,
-      reset: Number(values.reset) || 0,
-      resetDay: Number(values.resetDay) || 0,
-      resetWeekday: Number(values.resetWeekday) || 0,
-      resetMax: Number(values.resetMax) || 0,
-      trafficReset: values.trafficReset || 'never',
-      trafficResetDay: Number(values.trafficResetDay) || 1,
+      ...clientSchedule(validated.data),
       limitIp: Number(values.limitIp) || 0,
       limitHwid: Number(values.limitHwid) || 0,
       tgId: Number(values.tgId) || 0,
@@ -1368,31 +1328,8 @@ export default function ClientFormModal({
                         </Col>
                       </Row>
 
+                      <ClientTrafficResetFields />
                       <Row gutter={16}>
-                        <Col xs={24} md={12}>
-                          <FormField
-                            name="trafficReset"
-                            label={t('pages.inbounds.periodicTrafficResetTitle')}
-                          >
-                            <Select
-                              options={TRAFFIC_RESETS.map((r) => ({
-                                value: r,
-                                label: t(`pages.inbounds.periodicTrafficReset.${r}`),
-                              }))}
-                            />
-                          </FormField>
-                        </Col>
-                        {trafficReset === 'monthly' && (
-                          <Col xs={24} md={12}>
-                            <FormField
-                              name="trafficResetDay"
-                              label={t('pages.inbounds.periodicTrafficResetDay')}
-                              transform={{ output: (v) => Number(v) || 1 }}
-                            >
-                              <InputNumber min={1} max={31} style={{ width: '100%' }} />
-                            </FormField>
-                          </Col>
-                        )}
                         <ClientRenewalFields
                           active={open}
                           delayedStart={delayedStart}

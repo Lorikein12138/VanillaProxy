@@ -43,6 +43,13 @@ func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart b
 	return s.addTrafficContext(context.Background(), account)
 }
 
+// MaintainClientDeadlines shares the serialized writer, remote plans and
+// quota invalidations of the regular traffic poll, without polling the core.
+func (s *InboundService) MaintainClientDeadlines() (bool, error) {
+	restart, _, err := s.addTrafficContext(context.Background(), nil)
+	return restart, err
+}
+
 func (s *InboundService) addTrafficContext(ctx context.Context, account func(*gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -57,16 +64,18 @@ func (s *InboundService) addTrafficContext(ctx context.Context, account func(*go
 	// The periodic poll takes the background lane: an operator's save or reset
 	// queued while a poll runs must not sit behind the next merge batch.
 	err = submitTrafficWriteContext(ctx, func() error {
-		if err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := database.LockPostgresWriter(tx); err != nil {
+		if account != nil {
+			if err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				if err := database.LockPostgresWriter(tx); err != nil {
+					return err
+				}
+				return account(tx)
+			}); err != nil {
 				return err
 			}
-			return account(tx)
-		}); err != nil {
-			return err
+			// safeApply can recover a panic during maintenance after accounting committed.
+			committed = true
 		}
-		// safeApply can recover a panic during maintenance after accounting committed.
-		committed = true
 		var inner error
 		needRestart, clientsDisabled, remotePlans, renewed, inner = s.maintainTrafficLockedContext(ctx)
 		if inner == nil {
@@ -570,7 +579,7 @@ func recordRenewedPeriodsTx(tx *gorm.DB, emails []string, changes []model.Client
 func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMutationBatch) (bool, int64, error) {
 	// check for time expired
 	var traffics []*xray.ClientTraffic
-	now := time.Now().Unix() * 1000
+	now := time.Now().UnixMilli()
 	var err error
 
 	// A client only nodes host is renewed here too: left to the node, it was cut off first and the
@@ -622,6 +631,10 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	for _, traffic := range traffics {
 		renewEmails = append(renewEmails, traffic.Email)
 	}
+	plans, err := clientRecordsByEmail(tx, renewEmails)
+	if err != nil {
+		return false, 0, err
+	}
 	if inbound_ids, err = linkedInboundIDs(tx, renewEmails); err != nil {
 		return false, 0, err
 	}
@@ -651,8 +664,17 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 	if err != nil {
 		return false, 0, err
 	}
+	// A later deadline does not restore a depleted quota. The rows above
+	// already include usage reported by the other panels and nodes.
+	for _, r := range switchedOff {
+		if plans[r.Email].PreservesRenewalTraffic() && r.Total > 0 && clampedTrafficAdd(r.Up, r.Down) >= r.Total {
+			delete(lifecycleDisabled, r.Email)
+		}
+	}
+
 	renewedEmails := make([]string, 0, len(traffics))
 	var renewedExpiries []model.ClientChangeLog
+	extended := make(map[string]bool)
 	for inbound_index := range inbounds {
 		settings := map[string]any{}
 		_ = json.Unmarshal([]byte(inbounds[inbound_index].Settings), &settings)
@@ -673,11 +695,21 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			}
 			// One allowance per period, not per tick: a client away for three
 			// cycles must not catch up three of them against a prepaid cap.
-			newExpiryTime, renewals := catchUpClientRenewal(traffic, now, renewLocation)
+			plan := plans[email]
+			var clock string
+			if plan != nil {
+				clock = plan.RenewalTime
+			}
+			newExpiryTime, renewals := catchUpClientRenewalAt(traffic, now+1, renewLocation, clock)
 			if renewals > 0 {
+				extended[email] = true
 				renewedExpiries = append(renewedExpiries, renewedExpiryChange(email, traffic.ExpiryTime, newExpiryTime))
 				traffic.ExpiryTime = newExpiryTime
 				traffic.ResetCount += renewals
+			}
+			if extended[email] && plan.PreservesRenewalTraffic() && inbounds[inbound_index].NodeID != nil {
+				// Push the new deadline without enqueueing a remote counter reset.
+				mutationBatch.addNode(*inbounds[inbound_index].NodeID)
 			}
 			c["expiryTime"] = traffic.ExpiryTime
 			if traffic.ExpiryTime <= now {
@@ -686,7 +718,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 				clients[client_index] = any(c)
 				continue
 			}
-			if renewals > 0 {
+			if renewals > 0 && !plan.PreservesRenewalTraffic() {
 				traffic.Down = 0
 				traffic.Up = 0
 				traffic.CounterEpoch++
@@ -759,7 +791,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB, mutationBatch *trafficMut
 			action: trafficAddUser, inbound: clientToAdd.inbound, client: clientToAdd.client,
 		})
 	}
-	return needRestart, int64(len(renewedEmails)), nil
+	return needRestart, int64(len(extended)), nil
 }
 
 // clientStatLimits puts the limits of a client that is added on the usage it has here already. inboundID is the

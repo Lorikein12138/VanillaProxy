@@ -17,15 +17,17 @@ it('shows only the active renewal mode guidance when switching between interval,
     />,
   );
   const mode = screen.getByLabelText('Auto renewal');
-  const interval = /Adds the configured number of 24-hour days/;
-  const calendar = /Calendar renewal uses midnight/;
-  const monthly = /Monthly day 1 means valid through/;
+  const interval = /Leave the renewal time blank/;
+  const calendar = /Calendar renewal uses the selected time/;
+  const monthly = /day 1 at midnight/i;
 
   await waitFor(() => expect(screen.queryByText(calendar)).toBeNull());
   expect(screen.queryByText(interval)).not.toBeNull();
+  expect((screen.getByLabelText('Renewal time') as HTMLInputElement).value).toBe('');
   expect(screen.queryByText(monthly)).toBeNull();
 
   chooseSelectOption(mode.id, 'Calendar weekly');
+  expect((screen.getByLabelText('Renewal time') as HTMLInputElement).value).toBe('00:00:00');
   expect(screen.queryByText(calendar)).not.toBeNull();
   expect(screen.queryByText(interval)).toBeNull();
   expect(screen.queryByText(monthly)).toBeNull();
