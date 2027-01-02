@@ -1937,6 +1937,27 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			return false, err
 		}
 	}
+	// Both version arbitration and counter merging must recognize the same
+	// renewal, even when no counters dipped. Read policies only for extensions.
+	var extended []string
+	for _, ib := range snap.Inbounds {
+		if ib == nil {
+			continue
+		}
+		for i := range ib.ClientStats {
+			stat := &ib.ClientStats[i]
+			if previous := statByEmail[stat.Email]; previous != nil && previous.ExpiryTime > 0 && stat.ExpiryTime > previous.ExpiryTime {
+				extended = append(extended, stat.Email)
+			}
+		}
+	}
+	renewalPlans, err := clientRecordsByEmail(tx, extended)
+	if err != nil {
+		return false, err
+	}
+	reportedRenewal := func(row *xray.ClientTraffic, cs xray.ClientTraffic, last int, dipped bool) bool {
+		return nodeClientRenewed(row, cs, last, dipped || (renewalPlans[cs.Email].PreservesRenewalTraffic() && cs.ResetCount > last))
+	}
 	claims := &nodeClientClaims{}
 	rawSettings := make(map[*model.Inbound]string, len(snap.Inbounds))
 	if !skipStructure {
@@ -1960,7 +1981,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				renewed: func(row *xray.ClientTraffic, cs xray.ClientTraffic) bool {
 					base, seen := nodeBaselines[cs.Email]
 					_, dipped := dippedSince(base, seen, nodeCounterEpochs[cs.Email], nodeEmailTotals[cs.Email], cs.CounterEpoch)
-					return seen && nodeClientRenewed(row, cs, nodeResetCounts[cs.Email], dipped || dippedWhileFrozen[cs.Email])
+					return seen && reportedRenewal(row, cs, nodeResetCounts[cs.Email], dipped || dippedWhileFrozen[cs.Email])
 				},
 			}); err != nil {
 				return false, err
@@ -2654,7 +2675,7 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 			}
 
 			unjudged := clientFrozen && !sameRenewal
-			renewed := !clientFrozen && !sameRenewal && known && existing != nil && nodeClientRenewed(existing, cs, lastCount, counterDipped)
+			renewed := !clientFrozen && !sameRenewal && known && existing != nil && reportedRenewal(existing, cs, lastCount, counterDipped)
 			if renewed {
 				// Reject when the node's own settings still carry the old absolute:
 				// lagging ClientStats after a master shorten mimic a renew (#6228).
@@ -2669,7 +2690,10 @@ func (s *InboundService) setRemoteTrafficObserved(ctx context.Context, nodeID in
 				// The node counted fewer periods than the panel allows in all: the plan has ended.
 				renewed, lifecycleLifted = false, true
 			}
-			if renewed && renewsOnPanelCalendar(existing, cs, now) {
+			// Keep cumulative usage on the normal delta path. An explicit
+			// interval clock also runs on the panel's own calendar.
+			plan := renewalPlans[cs.Email]
+			if renewed && (plan.PreservesRenewalTraffic() || (plan != nil && plan.RenewalTime != "" && cs.Reset > 0) || renewsOnPanelCalendar(existing, cs, now)) {
 				renewed, unjudged = false, true
 			}
 			if renewed {

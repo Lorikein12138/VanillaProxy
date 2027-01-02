@@ -1169,52 +1169,59 @@ type Client struct {
 	ResetWeekday        int              `json:"resetWeekday" form:"resetWeekday"` // Calendar weekday 1-7 (Mon-Sun), 0 disables weekly renewal
 	ResetMax            int              `json:"resetMax" form:"resetMax"`         // Max auto-renew count, 0 = unlimited
 	// Per-client traffic reset cycle, independent of the inbound's own (#5497).
-	TrafficReset    string `json:"trafficReset,omitempty" form:"trafficReset" validate:"omitempty,oneof=never hourly daily weekly monthly"`
-	TrafficResetDay int    `json:"trafficResetDay,omitempty" form:"trafficResetDay" validate:"omitempty,gte=1,lte=31"`
-	CreatedAt       int64  `json:"created_at,omitempty"` // Creation timestamp
-	UpdatedAt       int64  `json:"updated_at,omitempty"` // Last update timestamp
+	TrafficReset       string `json:"trafficReset,omitempty" form:"trafficReset" validate:"omitempty,oneof=never hourly daily weekly monthly"`
+	TrafficResetDay    int    `json:"trafficResetDay,omitempty" form:"trafficResetDay" validate:"omitempty,gte=1,lte=31"`
+	TrafficResetTime   string `json:"trafficResetTime,omitempty" form:"trafficResetTime"`
+	RenewalTime        string `json:"renewalTime,omitempty" form:"renewalTime"`
+	KeepTrafficOnRenew *bool  `json:"keepTrafficOnRenew,omitempty" form:"keepTrafficOnRenew"`
+	CreatedAt          int64  `json:"created_at,omitempty"` // Creation timestamp
+	UpdatedAt          int64  `json:"updated_at,omitempty"` // Last update timestamp
 }
 
 type ClientRecord struct {
-	SnapshotRevision  string            `json:"-" gorm:"->;not null;default:''"`
-	Id                int               `json:"id" gorm:"primaryKey;autoIncrement"`
-	Email             string            `json:"email" gorm:"uniqueIndex;not null"`
-	SubID             string            `json:"subId" gorm:"index;column:sub_id"`
-	UUID              string            `json:"uuid" gorm:"column:uuid"`
-	Password          string            `json:"password"`
-	Auth              string            `json:"auth"`
-	Flow              string            `json:"flow"`
-	Security          string            `json:"security"`
-	Reverse           string            `json:"reverse" gorm:"column:reverse"`
-	ClientHostRuleIds []int             `json:"clientHostRuleIds,omitempty" gorm:"serializer:json;column:client_host_rule_ids" example:"[1,2]"`
-	WireguardDevices  []WireguardDevice `json:"wireguardDevices" gorm:"serializer:json;column:wg_devices"`
-	WgDeviceLimit     int               `json:"wgDeviceLimit" gorm:"column:wg_device_limit;default:0"`
-	PrivateKey        string            `json:"privateKey" gorm:"column:wg_private_key"`
-	PublicKey         string            `json:"publicKey" gorm:"column:wg_public_key"`
-	AllowedIPs        string            `json:"allowedIPs" gorm:"column:wg_allowed_ips"`
-	PreSharedKey      string            `json:"preSharedKey" gorm:"column:wg_pre_shared_key"`
-	KeepAlive         KeepAliveValue    `json:"keepAlive" gorm:"-"` // Numeric values or AmneziaWG ranges.
-	KeepAliveLegacy   int               `json:"-" gorm:"column:wg_keep_alive;default:0"`
-	KeepAliveRange    KeepAliveValue    `json:"-" gorm:"column:wg_keep_alive_range;type:text;default:''"`
-	ForwardedPorts    string            `json:"forwardedPorts" gorm:"column:wg_forwarded_ports"`
-	Secret            string            `json:"secret" gorm:"column:secret"`
-	AdTag             string            `json:"adTag" gorm:"column:ad_tag;default:''"`
-	LimitIP           int               `json:"limitIp" gorm:"column:limit_ip"`
-	LimitHwid         int               `json:"limitHwid" gorm:"column:limit_hwid;default:0"`
-	TotalGB           int64             `json:"totalGB" gorm:"column:total_gb"`
-	ExpiryTime        int64             `json:"expiryTime" gorm:"column:expiry_time"`
-	Enable            bool              `json:"enable" gorm:"default:true"`
-	TgID              int64             `json:"tgId" gorm:"column:tg_id;index:idx_clients_tg_id"`
-	Group             string            `json:"group" gorm:"column:group_name;default:'';index:idx_client_record_group"`
-	Comment           string            `json:"comment"`
-	Reset             int               `json:"reset" gorm:"default:0"`
-	ResetDay          int               `json:"resetDay" gorm:"column:reset_day;default:0"`
-	ResetWeekday      int               `json:"resetWeekday" gorm:"column:reset_weekday;default:0"`
-	ResetMax          int               `json:"resetMax" gorm:"column:reset_max;default:0"`
-	TrafficReset      string            `json:"trafficReset" gorm:"column:traffic_reset;default:never;index:idx_clients_traffic_reset"`
-	TrafficResetDay   int               `json:"trafficResetDay" gorm:"column:traffic_reset_day;default:1"`
-	CreatedAt         int64             `json:"createdAt" gorm:"autoCreateTime:milli"`
-	UpdatedAt         int64             `json:"updatedAt" gorm:"autoUpdateTime:milli"`
+	SnapshotRevision   string            `json:"-" gorm:"->;not null;default:''"`
+	Id                 int               `json:"id" gorm:"primaryKey;autoIncrement"`
+	Email              string            `json:"email" gorm:"uniqueIndex;not null"`
+	SubID              string            `json:"subId" gorm:"index;column:sub_id"`
+	UUID               string            `json:"uuid" gorm:"column:uuid"`
+	Password           string            `json:"password"`
+	Auth               string            `json:"auth"`
+	Flow               string            `json:"flow"`
+	Security           string            `json:"security"`
+	Reverse            string            `json:"reverse" gorm:"column:reverse"`
+	ClientHostRuleIds  []int             `json:"clientHostRuleIds,omitempty" gorm:"serializer:json;column:client_host_rule_ids" example:"[1,2]"`
+	WireguardDevices   []WireguardDevice `json:"wireguardDevices" gorm:"serializer:json;column:wg_devices"`
+	WgDeviceLimit      int               `json:"wgDeviceLimit" gorm:"column:wg_device_limit;default:0"`
+	PrivateKey         string            `json:"privateKey" gorm:"column:wg_private_key"`
+	PublicKey          string            `json:"publicKey" gorm:"column:wg_public_key"`
+	AllowedIPs         string            `json:"allowedIPs" gorm:"column:wg_allowed_ips"`
+	PreSharedKey       string            `json:"preSharedKey" gorm:"column:wg_pre_shared_key"`
+	KeepAlive          KeepAliveValue    `json:"keepAlive" gorm:"-"` // Numeric values or AmneziaWG ranges.
+	KeepAliveLegacy    int               `json:"-" gorm:"column:wg_keep_alive;default:0"`
+	KeepAliveRange     KeepAliveValue    `json:"-" gorm:"column:wg_keep_alive_range;type:text;default:''"`
+	ForwardedPorts     string            `json:"forwardedPorts" gorm:"column:wg_forwarded_ports"`
+	Secret             string            `json:"secret" gorm:"column:secret"`
+	AdTag              string            `json:"adTag" gorm:"column:ad_tag;default:''"`
+	LimitIP            int               `json:"limitIp" gorm:"column:limit_ip"`
+	LimitHwid          int               `json:"limitHwid" gorm:"column:limit_hwid;default:0"`
+	TotalGB            int64             `json:"totalGB" gorm:"column:total_gb"`
+	ExpiryTime         int64             `json:"expiryTime" gorm:"column:expiry_time"`
+	Enable             bool              `json:"enable" gorm:"default:true"`
+	TgID               int64             `json:"tgId" gorm:"column:tg_id;index:idx_clients_tg_id"`
+	Group              string            `json:"group" gorm:"column:group_name;default:'';index:idx_client_record_group"`
+	Comment            string            `json:"comment"`
+	Reset              int               `json:"reset" gorm:"default:0"`
+	ResetDay           int               `json:"resetDay" gorm:"column:reset_day;default:0"`
+	ResetWeekday       int               `json:"resetWeekday" gorm:"column:reset_weekday;default:0"`
+	ResetMax           int               `json:"resetMax" gorm:"column:reset_max;default:0"`
+	TrafficReset       string            `json:"trafficReset" gorm:"column:traffic_reset;default:never;index:idx_clients_traffic_reset"`
+	TrafficResetDay    int               `json:"trafficResetDay" gorm:"column:traffic_reset_day;default:1"`
+	TrafficResetTime   string            `json:"trafficResetTime,omitempty" gorm:"column:traffic_reset_time;default:''"`
+	TrafficResetSince  int64             `json:"-" gorm:"column:traffic_reset_since;default:0"`
+	RenewalTime        string            `json:"renewalTime,omitempty" gorm:"column:renewal_time;default:''"`
+	KeepTrafficOnRenew *bool             `json:"keepTrafficOnRenew,omitempty" gorm:"column:keep_traffic_on_renew"`
+	CreatedAt          int64             `json:"createdAt" gorm:"autoCreateTime:milli"`
+	UpdatedAt          int64             `json:"updatedAt" gorm:"autoUpdateTime:milli"`
 	// Owned solely by the node-snapshot sweep, which soft-orphans instead of
 	// deleting; orphans from any other cause stay at zero and are never reaped.
 	SyncOrphanedAt int64 `json:"-" gorm:"column:sync_orphaned_at;default:0"`
@@ -1227,6 +1234,19 @@ type ClientRecord struct {
 }
 
 func (ClientRecord) TableName() string { return "clients" }
+
+// PreservesRenewalTraffic keeps legacy clients on reset-on-renew until explicitly changed.
+func (r *ClientRecord) PreservesRenewalTraffic() bool {
+	return r != nil && r.KeepTrafficOnRenew != nil && *r.KeepTrafficOnRenew
+}
+
+// BeforeCreate prevents catch-up from clearing usage before a custom clock existed.
+func (r *ClientRecord) BeforeCreate(tx *gorm.DB) error {
+	if r.TrafficResetSince == 0 && r.TrafficResetTime != "" && r.TrafficResetTime != "00:00:00" {
+		r.TrafficResetSince = tx.NowFunc().UnixMilli()
+	}
+	return nil
+}
 
 func (r *ClientRecord) BeforeSave(*gorm.DB) error {
 	legacy, ranged, err := splitKeepAliveStorage(r.KeepAlive)
@@ -1538,29 +1558,32 @@ func nonEmptyForwardedPorts(spec string) *string {
 
 func (c *Client) ToRecord() *ClientRecord {
 	rec := &ClientRecord{
-		Email:             c.Email,
-		SubID:             c.SubID,
-		UUID:              c.ID,
-		Password:          c.Password,
-		Auth:              c.Auth,
-		Flow:              c.Flow,
-		Security:          c.Security,
-		ClientHostRuleIds: CloneClientHostRuleIds(c.ClientHostRuleIds),
-		LimitIP:           c.LimitIP,
-		TotalGB:           c.TotalGB,
-		ExpiryTime:        c.ExpiryTime,
-		Enable:            c.Enable,
-		TgID:              c.TgID,
-		Group:             strings.TrimSpace(c.Group),
-		Comment:           c.Comment,
-		Reset:             c.Reset,
-		ResetDay:          c.ResetDay,
-		ResetWeekday:      c.ResetWeekday,
-		ResetMax:          c.ResetMax,
-		TrafficReset:      c.TrafficReset,
-		TrafficResetDay:   c.TrafficResetDay,
-		CreatedAt:         c.CreatedAt,
-		UpdatedAt:         c.UpdatedAt,
+		Email:              c.Email,
+		SubID:              c.SubID,
+		UUID:               c.ID,
+		Password:           c.Password,
+		Auth:               c.Auth,
+		Flow:               c.Flow,
+		Security:           c.Security,
+		ClientHostRuleIds:  CloneClientHostRuleIds(c.ClientHostRuleIds),
+		LimitIP:            c.LimitIP,
+		TotalGB:            c.TotalGB,
+		ExpiryTime:         c.ExpiryTime,
+		Enable:             c.Enable,
+		TgID:               c.TgID,
+		Group:              strings.TrimSpace(c.Group),
+		Comment:            c.Comment,
+		Reset:              c.Reset,
+		ResetDay:           c.ResetDay,
+		ResetWeekday:       c.ResetWeekday,
+		ResetMax:           c.ResetMax,
+		TrafficReset:       c.TrafficReset,
+		TrafficResetDay:    c.TrafficResetDay,
+		TrafficResetTime:   c.TrafficResetTime,
+		RenewalTime:        c.RenewalTime,
+		KeepTrafficOnRenew: c.KeepTrafficOnRenew,
+		CreatedAt:          c.CreatedAt,
+		UpdatedAt:          c.UpdatedAt,
 
 		WireguardDevices: CloneWireguardDevices(c.WireguardDevices),
 		WgDeviceLimit:    c.WgDeviceLimit,
@@ -1600,29 +1623,32 @@ func splitWireguardAllowedIPs(csv string) []string {
 
 func (r *ClientRecord) ToClient() *Client {
 	c := &Client{
-		ID:                r.UUID,
-		Email:             r.Email,
-		SubID:             r.SubID,
-		Password:          r.Password,
-		Auth:              r.Auth,
-		Flow:              r.Flow,
-		Security:          r.Security,
-		ClientHostRuleIds: CloneClientHostRuleIds(r.ClientHostRuleIds),
-		LimitIP:           r.LimitIP,
-		TotalGB:           r.TotalGB,
-		ExpiryTime:        r.ExpiryTime,
-		Enable:            r.Enable,
-		TgID:              r.TgID,
-		Group:             r.Group,
-		Comment:           r.Comment,
-		Reset:             r.Reset,
-		ResetDay:          r.ResetDay,
-		ResetWeekday:      r.ResetWeekday,
-		ResetMax:          r.ResetMax,
-		TrafficReset:      r.TrafficReset,
-		TrafficResetDay:   r.TrafficResetDay,
-		CreatedAt:         r.CreatedAt,
-		UpdatedAt:         r.UpdatedAt,
+		ID:                 r.UUID,
+		Email:              r.Email,
+		SubID:              r.SubID,
+		Password:           r.Password,
+		Auth:               r.Auth,
+		Flow:               r.Flow,
+		Security:           r.Security,
+		ClientHostRuleIds:  CloneClientHostRuleIds(r.ClientHostRuleIds),
+		LimitIP:            r.LimitIP,
+		TotalGB:            r.TotalGB,
+		ExpiryTime:         r.ExpiryTime,
+		Enable:             r.Enable,
+		TgID:               r.TgID,
+		Group:              r.Group,
+		Comment:            r.Comment,
+		Reset:              r.Reset,
+		ResetDay:           r.ResetDay,
+		ResetWeekday:       r.ResetWeekday,
+		ResetMax:           r.ResetMax,
+		TrafficReset:       r.TrafficReset,
+		TrafficResetDay:    r.TrafficResetDay,
+		TrafficResetTime:   r.TrafficResetTime,
+		RenewalTime:        r.RenewalTime,
+		KeepTrafficOnRenew: r.KeepTrafficOnRenew,
+		CreatedAt:          r.CreatedAt,
+		UpdatedAt:          r.UpdatedAt,
 
 		WireguardDevices: CloneWireguardDevices(r.WireguardDevices),
 		WgDeviceLimit:    r.WgDeviceLimit,
@@ -1911,6 +1937,20 @@ func MergeClientRecord(existing *ClientRecord, incoming *ClientRecord) []ClientM
 			keep("trafficResetDay", existing.TrafficResetDay, incoming.TrafficResetDay, incoming.TrafficResetDay)
 			existing.TrafficResetDay = incoming.TrafficResetDay
 		}
+	}
+	if incoming.TrafficResetTime != "" && incoming.TrafficResetTime != existing.TrafficResetTime && (incomingNewer || existing.TrafficResetTime == "") {
+		keep("trafficResetTime", existing.TrafficResetTime, incoming.TrafficResetTime, incoming.TrafficResetTime)
+		existing.TrafficResetTime = incoming.TrafficResetTime
+	}
+	if incoming.RenewalTime != "" && incoming.RenewalTime != existing.RenewalTime && (incomingNewer || existing.RenewalTime == "") {
+		keep("renewalTime", existing.RenewalTime, incoming.RenewalTime, incoming.RenewalTime)
+		existing.RenewalTime = incoming.RenewalTime
+	}
+	if incoming.KeepTrafficOnRenew != nil && (incomingNewer || existing.KeepTrafficOnRenew == nil) {
+		if existing.KeepTrafficOnRenew != nil && *existing.KeepTrafficOnRenew != *incoming.KeepTrafficOnRenew {
+			keep("keepTrafficOnRenew", *existing.KeepTrafficOnRenew, *incoming.KeepTrafficOnRenew, *incoming.KeepTrafficOnRenew)
+		}
+		existing.KeepTrafficOnRenew = incoming.KeepTrafficOnRenew
 	}
 	if existing.Reverse != incoming.Reverse && incoming.Reverse != "" {
 		if incomingNewer || existing.Reverse == "" {

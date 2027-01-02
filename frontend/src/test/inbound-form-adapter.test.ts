@@ -127,6 +127,30 @@ describe('rawInboundToFormValues', () => {
     expect(result.success).toBe(true);
   });
 
+  it('keeps embedded client schedules separate from the inbound reset policy', () => {
+    const client = {
+      id: '8c14d6f7-2e3b-4a91-9d24-3f7a6b8c1e02',
+      email: 'scheduled@example.test',
+      trafficReset: 'weekly',
+      trafficResetTime: '13:02:07',
+      resetWeekday: 5,
+      renewalTime: '05:04:03',
+      keepTrafficOnRenew: true,
+    };
+    const values = InboundFormSchema.parse(
+      rawInboundToFormValues({ ...vlessRow, settings: { clients: [client] } }),
+    );
+    const payload = formValuesToWirePayload(values);
+    expect(JSON.parse(payload.settings).clients).toMatchObject([client]);
+    expect(payload.trafficReset).toBe('monthly');
+    expect(payload).not.toHaveProperty('trafficResetTime');
+    expect(payload).not.toHaveProperty('renewalTime');
+    expect(payload).not.toHaveProperty('keepTrafficOnRenew');
+    expect(
+      JSON.parse(formValuesToWirePayload(values, { omitClients: true }).settings),
+    ).not.toHaveProperty('clients');
+  });
+
   it.each(['http', 'mixed'])(
     'preserves explicit %s proxy ownership when editing a users alias',
     (protocol) => {

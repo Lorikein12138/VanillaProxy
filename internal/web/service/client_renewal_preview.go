@@ -9,12 +9,13 @@ import (
 )
 
 type ClientRenewalPreviewRequest struct {
-	ExpiryTime   int64 `json:"expiryTime" example:"1893456000000"`
-	Reset        int   `json:"reset" example:"0"`
-	ResetDay     int   `json:"resetDay" example:"1"`
-	ResetWeekday int   `json:"resetWeekday" example:"0"`
-	ResetMax     int   `json:"resetMax" example:"0"`
-	ResetCount   int   `json:"resetCount" example:"0"`
+	ExpiryTime   int64  `json:"expiryTime" example:"1893456000000"`
+	Reset        int    `json:"reset" example:"0"`
+	ResetDay     int    `json:"resetDay" example:"1"`
+	ResetWeekday int    `json:"resetWeekday" example:"0"`
+	RenewalTime  string `json:"renewalTime,omitempty" example:"12:30:15"`
+	ResetMax     int    `json:"resetMax" example:"0"`
+	ResetCount   int    `json:"resetCount" example:"0"`
 }
 
 type ClientRenewalPreview struct {
@@ -30,7 +31,7 @@ type ClientRenewalPreview struct {
 }
 
 func (s *ClientService) PreviewRenewal(request ClientRenewalPreviewRequest, settings *SettingService) (*ClientRenewalPreview, error) {
-	client := model.Client{Reset: request.Reset, ResetDay: request.ResetDay, ResetWeekday: request.ResetWeekday}
+	client := model.Client{Reset: request.Reset, ResetDay: request.ResetDay, ResetWeekday: request.ResetWeekday, RenewalTime: request.RenewalTime}
 	if err := validateClientRenewal(client); err != nil {
 		return nil, err
 	}
@@ -49,17 +50,23 @@ func (s *ClientService) PreviewRenewal(request ClientRenewalPreviewRequest, sett
 
 func previewClientRenewal(request ClientRenewalPreviewRequest, now int64, loc *time.Location) (*ClientRenewalPreview, error) {
 	preview := &ClientRenewalPreview{TimeZone: loc.String(), DelayedStart: request.ExpiryTime < 0}
-	if request.ResetDay > 0 || request.ResetWeekday > 0 {
-		preview.SuggestedExpiryTime = nextClientRenewal(now, request.Reset, request.ResetDay, request.ResetWeekday, loc)
+	if request.ResetDay > 0 || request.ResetWeekday > 0 || (request.Reset > 0 && request.RenewalTime != "") {
+		preview.SuggestedExpiryTime = nextClientRenewal(now, request.Reset, request.ResetDay, request.ResetWeekday, loc, request.RenewalTime)
 		if preview.SuggestedExpiryTime <= now {
 			return nil, common.NewError("calendar renewal could not find a future expiry")
+		}
+		if request.ExpiryTime > 0 && request.RenewalTime != "" {
+			date := time.UnixMilli(request.ExpiryTime).In(loc)
+			if sameDate := LocalClock(date, request.RenewalTime, loc).UnixMilli(); sameDate > now {
+				preview.SuggestedExpiryTime = sameDate
+			}
 		}
 		preview.SuggestedExpiry = time.UnixMilli(preview.SuggestedExpiryTime).In(loc).Format(time.RFC3339)
 	}
 	if request.ExpiryTime <= 0 || (request.Reset <= 0 && request.ResetDay <= 0 && request.ResetWeekday <= 0) {
 		return preview, nil
 	}
-	at := canonicalRenewalExpiry(request.ExpiryTime, request.Reset, request.ResetDay, request.ResetWeekday, loc)
+	at := canonicalRenewalExpiry(request.ExpiryTime, request.Reset, request.ResetDay, request.ResetWeekday, loc, request.RenewalTime)
 	preview.RenewAt = time.UnixMilli(at).In(loc).Format(time.RFC3339Nano)
 	// Billing alignment does not rewrite the stored exclusive deadline; the
 	// preview must not promise an extra second before the first renewal.
@@ -68,7 +75,7 @@ func previewClientRenewal(request ClientRenewalPreviewRequest, now int64, loc *t
 		ExpiryTime: request.ExpiryTime, Reset: request.Reset, ResetDay: request.ResetDay,
 		ResetWeekday: request.ResetWeekday, ResetMax: request.ResetMax, ResetCount: request.ResetCount,
 	}
-	expiry, renewals := catchUpClientRenewal(traffic, max(now, at+1), loc)
+	expiry, renewals := catchUpClientRenewalAt(traffic, max(now, at+1), loc, request.RenewalTime)
 	if renewals == 0 && request.ResetWeekday > 0 && (request.ResetMax == 0 || request.ResetCount < request.ResetMax) {
 		return nil, common.NewError("calendar renewal could not find a future expiry")
 	}

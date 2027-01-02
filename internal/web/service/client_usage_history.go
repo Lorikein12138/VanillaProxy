@@ -295,7 +295,8 @@ func diffClientChanges(oldRec, newRec *model.ClientRecord, source string) []mode
 		add("group", oldRec.Group, newRec.Group)
 	}
 	plan := func(r *model.ClientRecord) string {
-		return fmt.Sprintf("%d/%d/%d/%d/%s:%d", r.Reset, r.ResetDay, r.ResetWeekday, r.ResetMax, r.TrafficReset, r.TrafficResetDay)
+		keep := r.PreservesRenewalTraffic()
+		return fmt.Sprintf("%d/%d/%d/%d/%s:%d/%s/%s/%t", r.Reset, r.ResetDay, r.ResetWeekday, r.ResetMax, r.TrafficReset, r.TrafficResetDay, r.TrafficResetTime, r.RenewalTime, keep)
 	}
 	if plan(oldRec) != plan(newRec) {
 		add("renewalPlan", plan(oldRec), plan(newRec))

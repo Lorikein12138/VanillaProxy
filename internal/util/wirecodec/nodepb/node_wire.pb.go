@@ -2734,6 +2734,9 @@ type Client struct {
 	CreatedAt           *int64                  `protobuf:"varint,35,opt,name=created_at,json=createdAt,proto3,oneof" json:"created_at,omitempty"`
 	UpdatedAt           *int64                  `protobuf:"varint,36,opt,name=updated_at,json=updatedAt,proto3,oneof" json:"updated_at,omitempty"`
 	LimitHwid           *int32                  `protobuf:"varint,37,opt,name=limit_hwid,json=limitHwid,proto3,oneof" json:"limit_hwid,omitempty"`
+	TrafficResetTime    *string                 `protobuf:"bytes,38,opt,name=traffic_reset_time,json=trafficResetTime,proto3,oneof" json:"traffic_reset_time,omitempty"`
+	RenewalTime         *string                 `protobuf:"bytes,39,opt,name=renewal_time,json=renewalTime,proto3,oneof" json:"renewal_time,omitempty"`
+	KeepTrafficOnRenew  *bool                   `protobuf:"varint,40,opt,name=keep_traffic_on_renew,json=keepTrafficOnRenew,proto3,oneof" json:"keep_traffic_on_renew,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -3025,6 +3028,27 @@ func (x *Client) GetLimitHwid() int32 {
 		return *x.LimitHwid
 	}
 	return 0
+}
+
+func (x *Client) GetTrafficResetTime() string {
+	if x != nil && x.TrafficResetTime != nil {
+		return *x.TrafficResetTime
+	}
+	return ""
+}
+
+func (x *Client) GetRenewalTime() string {
+	if x != nil && x.RenewalTime != nil {
+		return *x.RenewalTime
+	}
+	return ""
+}
+
+func (x *Client) GetKeepTrafficOnRenew() bool {
+	if x != nil && x.KeepTrafficOnRenew != nil {
+		return *x.KeepTrafficOnRenew
+	}
+	return false
 }
 
 type ClientPortableTraffic struct {
@@ -6775,7 +6799,7 @@ const file_node_wire_proto_rawDesc = "" +
 	"\aentries\x18\x01 \x03(\v28.wirecodec.nodepb.v1.AllowedIPsByInboundMap.EntriesEntryR\aentries\x1a[\n" +
 	"\fEntriesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x03R\x03key\x125\n" +
-	"\x05value\x18\x02 \x01(\v2\x1f.wirecodec.nodepb.v1.StringListR\x05value:\x028\x01\"\x82\x10\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.wirecodec.nodepb.v1.StringListR\x05value:\x028\x01\"\xd7\x11\n" +
 	"\x06Client\x12\x13\n" +
 	"\x02id\x18\x01 \x01(\tH\x00R\x02id\x88\x01\x01\x12\x1f\n" +
 	"\bsecurity\x18\x02 \x01(\tH\x01R\bsecurity\x88\x01\x01\x12\x1f\n" +
@@ -6823,7 +6847,10 @@ const file_node_wire_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18$ \x01(\x03H\"R\tupdatedAt\x88\x01\x01\x12\"\n" +
 	"\n" +
-	"limit_hwid\x18% \x01(\x05H#R\tlimitHwid\x88\x01\x01B\x05\n" +
+	"limit_hwid\x18% \x01(\x05H#R\tlimitHwid\x88\x01\x01\x121\n" +
+	"\x12traffic_reset_time\x18& \x01(\tH$R\x10trafficResetTime\x88\x01\x01\x12&\n" +
+	"\frenewal_time\x18' \x01(\tH%R\vrenewalTime\x88\x01\x01\x126\n" +
+	"\x15keep_traffic_on_renew\x18( \x01(\bH&R\x12keepTrafficOnRenew\x88\x01\x01B\x05\n" +
 	"\x03_idB\v\n" +
 	"\t_securityB\v\n" +
 	"\t_passwordB\a\n" +
@@ -6863,7 +6890,10 @@ const file_node_wire_proto_rawDesc = "" +
 	"\x12_traffic_reset_dayB\r\n" +
 	"\v_created_atB\r\n" +
 	"\v_updated_atB\r\n" +
-	"\v_limit_hwid\"\xa3\x01\n" +
+	"\v_limit_hwidB\x15\n" +
+	"\x13_traffic_reset_timeB\x0f\n" +
+	"\r_renewal_timeB\x18\n" +
+	"\x16_keep_traffic_on_renew\"\xa3\x01\n" +
 	"\x15ClientPortableTraffic\x12\x0e\n" +
 	"\x02up\x18\x01 \x01(\x03R\x02up\x12\x12\n" +
 	"\x04down\x18\x02 \x01(\x03R\x04down\x12\x1f\n" +

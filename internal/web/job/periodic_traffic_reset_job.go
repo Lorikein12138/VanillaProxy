@@ -15,7 +15,7 @@ const (
 	// periodicResetConcurrency bounds how many inbounds one run resets at once: each waits on its node,
 	// so one at a time a few hanging nodes stretched a run for hours.
 	periodicResetConcurrency = 8
-	// TrafficResetStep is how often the job has to run: in no time zone does a period begin in between.
+	// TrafficResetStep is the maximum sleep between legacy reset checks.
 	TrafficResetStep = 15 * time.Minute
 	// clockIsRightAfter is how long the clock has to stay behind the last run to be believed.
 	clockIsRightAfter = time.Hour
@@ -31,7 +31,10 @@ type PeriodicTrafficResetJob struct {
 	xrayService    service.XrayService
 	location       *time.Location
 
-	running sync.Mutex
+	running                         sync.Mutex
+	dirty                           atomic.Bool
+	retryAt                         time.Time
+	nextReset, nextRenewal, checked time.Time
 	// clockBehindSince is when the clock was first seen behind the last run.
 	clockBehindSince time.Time
 }
@@ -112,6 +115,42 @@ func (w *resetWindow) begins(period string, resetDay int, zone string, lastReset
 	return periodNumber(period, resetDay, since.In(loc)) < periodNumber(period, resetDay, w.now.In(loc))
 }
 
+// clientBoundary finds the latest occurrence, including across downtime.
+// Use civil dates so a short month clamps only that month's reset.
+func (w *resetWindow) clientBoundary(period string, c service.ClientResetCycle) time.Time {
+	loc := w.location(c.Zone)
+	local := w.now.In(loc)
+	if period == "hourly" {
+		t, _ := time.Parse(time.TimeOnly, c.TrafficResetTime)
+		return w.now.Truncate(time.Second).Add(-time.Duration((local.Minute()*60+local.Second()-t.Minute()*60-t.Second()+3600)%3600) * time.Second)
+	}
+	date := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
+	if period == "weekly" {
+		date = date.AddDate(0, 0, -int(local.Weekday()))
+	}
+	if period == "monthly" {
+		date = monthResetDate(date, c.TrafficResetDay)
+	}
+	boundary := service.LocalClock(date, c.TrafficResetTime, loc)
+	if boundary.After(w.now) {
+		switch period {
+		case "monthly":
+			date = monthResetDate(date.AddDate(0, 0, -date.Day()), c.TrafficResetDay)
+		case "weekly":
+			date = date.AddDate(0, 0, -7)
+		default:
+			date = date.AddDate(0, 0, -1)
+		}
+		boundary = service.LocalClock(date, c.TrafficResetTime, loc)
+	}
+	return boundary
+}
+
+func monthResetDate(date time.Time, day int) time.Time {
+	last := time.Date(date.Year(), date.Month()+1, 0, 0, 0, 0, 0, time.UTC)
+	return last.AddDate(0, 0, min(max(day, 1), last.Day())-last.Day())
+}
+
 func forEachResetBounded(n int, reset func(i int)) {
 	sem := make(chan struct{}, periodicResetConcurrency)
 	var wg sync.WaitGroup
@@ -129,13 +168,86 @@ func forEachResetBounded(n int, reset func(i int)) {
 
 // Run resets the inbounds whose period began, then the clients carrying a period on their own (#5497).
 func (j *PeriodicTrafficResetJob) Run() {
-	j.runAt(time.Now())
+	// A slow node must not build up a queue of one invocation per second.
+	if !j.running.TryLock() {
+		return
+	}
+	defer j.running.Unlock()
+	now := time.Now().Round(0)
+	backward := now.Before(j.checked)
+	refresh := false
+	if j.dirty.Swap(false) && !backward && !j.checked.IsZero() {
+		// An edit may have introduced a deadline in the current second.
+		j.arm(j.checked)
+	}
+	j.checked = now
+	if j.nextReset.IsZero() || !now.Before(j.nextReset) || backward {
+		j.runAt(now)
+		refresh = true
+	}
+	deadlineDue := !j.nextRenewal.IsZero() && !now.Before(j.nextRenewal)
+	if deadlineDue || (!j.retryAt.IsZero() && !now.Before(j.retryAt)) {
+		j.retryAt = time.Time{}
+		// A legacy inclusive expiry may be rounded up to the next whole
+		// second. Keep that wakeup independent from configuration edits.
+		if deadlineDue && now.Sub(j.nextRenewal) < time.Second {
+			j.retryAt = now.Truncate(time.Second).Add(time.Second)
+		}
+		restart, err := j.inboundService.MaintainClientDeadlines()
+		if err != nil {
+			logger.Warning("Scheduled client renewal:", err)
+		}
+		if restart {
+			j.xrayService.SetToNeedRestart()
+		}
+		refresh = true
+	}
+	if refresh {
+		j.arm(now)
+	}
+}
+
+// SchedulesChanged is cheap enough to call from a client write under a lock.
+func (j *PeriodicTrafficResetJob) SchedulesChanged() { j.dirty.Store(true) }
+
+// arm caches the next event. The per-second cron tick does no database
+// work between edits, actual deadlines and the ordinary quarter-hour checks.
+func (j *PeriodicTrafficResetJob) arm(now time.Time) {
+	next := now.Truncate(TrafficResetStep).Add(TrafficResetStep)
+	clocks, err := service.ClientResetClocks()
+	if err != nil {
+		logger.Warning("Client reset clocks:", err)
+		j.dirty.Store(true)
+		return
+	}
+	if len(clocks) > 0 {
+		zones, err := j.inboundService.GetResetZones()
+		if err != nil {
+			logger.Warning("Client reset zones:", err)
+			j.dirty.Store(true)
+			return
+		}
+		window := newResetWindow(now, next, j.location)
+		for _, zone := range zones {
+			for _, c := range clocks {
+				c.Zone = zone
+				if at := window.clientBoundary(c.TrafficReset, c); at.After(now) && at.Before(next) {
+					next = at
+				}
+			}
+		}
+	}
+	j.nextReset = next
+	expiry, err := service.NextClientRenewal(now)
+	if err != nil {
+		logger.Warning("Next client renewal:", err)
+		j.dirty.Store(true)
+		return
+	}
+	j.nextRenewal = expiry
 }
 
 func (j *PeriodicTrafficResetJob) runAt(now time.Time) {
-	j.running.Lock()
-	defer j.running.Unlock()
-
 	since, owed, err := service.LastTrafficResets()
 	if err != nil {
 		logger.Warning("Failed to read when the traffic resets last ran:", err)
@@ -161,7 +273,7 @@ func (j *PeriodicTrafficResetJob) runAt(now time.Time) {
 	}
 	var failed service.OwedTrafficResets
 	needRestart := j.resetInbounds(inbounds, &failed)
-	needRestart = j.resetClients(clients, window.reason(), &failed) || needRestart
+	needRestart = j.resetClients(clients, service.ResetOnSchedule, &failed) || needRestart
 	needRestart = j.resetClients(owedClients, service.ResetMissed, &failed) || needRestart
 	// Dropping this leaves a re-enabled client absent from the running core until something unrelated restarts it.
 	if needRestart {
@@ -220,12 +332,29 @@ func (j *PeriodicTrafficResetJob) dueClients(window *resetWindow, owed []string)
 	if err != nil {
 		return nil, nil, err
 	}
+	clocks, err := service.ClientResetClocks()
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, period := range trafficResetPeriods {
 		anyDay := period
 		if period == "monthly" {
 			anyDay = "daily"
 		}
-		if len(owed) == 0 && !slices.ContainsFunc(zones, func(zone string) bool { return window.begins(anyDay, 0, zone, 0) }) {
+		if len(owed) == 0 && !slices.ContainsFunc(zones, func(zone string) bool {
+			if window.begins(anyDay, 0, zone, 0) {
+				return true
+			}
+			for _, schedule := range clocks {
+				if schedule.TrafficReset == period {
+					schedule.Zone = zone
+					if window.clientBoundary(period, schedule).After(window.since) {
+						return true
+					}
+				}
+			}
+			return false
+		}) {
 			continue
 		}
 		cycles, err := j.clientService.GetClientsByTrafficReset(period)
@@ -237,8 +366,22 @@ func (j *PeriodicTrafficResetJob) dueClients(window *resetWindow, owed []string)
 			// A reset re-enables, which is right for a client the quota switched off
 			// and wrong for one an operator switched off by hand.
 			case !c.Enable && !c.Depleted():
+			case c.TrafficResetTime != "" && c.TrafficResetTime != "00:00:00":
+				if at := window.clientBoundary(period, c); at.After(window.since) && at.UnixMilli() > c.TrafficResetSince && !at.After(window.now) {
+					if window.now.Sub(at) <= service.ScheduledResetWindow {
+						due = append(due, c.Email)
+					} else if at.UnixMilli() > c.InboundResetAt {
+						late = append(late, c.Email)
+					}
+				} else if slices.Contains(owed, c.Email) {
+					late = append(late, c.Email)
+				}
 			case window.begins(period, c.TrafficResetDay, c.Zone, c.InboundResetAt):
-				due = append(due, c.Email)
+				if window.missed {
+					late = append(late, c.Email)
+				} else {
+					due = append(due, c.Email)
+				}
 			case slices.Contains(owed, c.Email):
 				late = append(late, c.Email)
 			}

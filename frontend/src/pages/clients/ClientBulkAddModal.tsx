@@ -22,12 +22,14 @@ import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import { RandomUtil, SizeFormatter } from '@/utils';
 import { delayedDaysFromExpiry, delayedExpiry } from '@/lib/clients/delayed-start';
 import { formatInboundLabel } from '@/lib/inbounds/label';
-import { TLS_FLOW_CONTROL, TRAFFIC_RESETS } from '@/schemas/primitives';
+import { TLS_FLOW_CONTROL } from '@/schemas/primitives';
+import { clientSchedule } from '@/schemas/primitives/client-schedule';
 import { DateTimePicker, SelectAllClearButtons, selectTagRender } from '@/components/form';
 import { FormField } from '@/components/form/rhf';
 import { useClients, type InboundOption } from '@/hooks/useClients';
 import { useFail2banStatusQuery, getLimitIpNotice } from '@/api/queries/useFail2banStatusQuery';
 import ClientRenewalFields from './ClientRenewalFields';
+import ClientTrafficResetFields from './ClientTrafficResetFields';
 import { ClientBulkAddFormSchema, type ClientBulkAddFormValues } from '@/schemas/client';
 
 const FLOW_OPTIONS = Object.values(TLS_FLOW_CONTROL);
@@ -59,12 +61,7 @@ const EMPTY: ClientBulkAddFormValues = {
   limitHwid: 0,
   totalGB: 0,
   expiryTime: 0,
-  reset: 0,
-  resetDay: 0,
-  resetWeekday: 0,
-  resetMax: 0,
-  trafficReset: 'never' as const,
-  trafficResetDay: 1,
+  ...clientSchedule(),
   inboundIds: [],
 };
 
@@ -96,7 +93,6 @@ export default function ClientBulkAddModal({
   const expiryTime = useWatch({ control: methods.control, name: 'expiryTime' });
   const subId = useWatch({ control: methods.control, name: 'subId' });
   const limitIp = useWatch({ control: methods.control, name: 'limitIp' });
-  const trafficReset = useWatch({ control: methods.control, name: 'trafficReset' });
   const [delayedStart, setDelayedStart] = useState(false);
   const [saving, setSaving] = useState(false);
   const fail2ban = useFail2banStatusQuery();
@@ -208,12 +204,7 @@ export default function ClientBulkAddModal({
           flow: showFlow ? current.flow || '' : '',
           totalGB: Math.round((current.totalGB || 0) * SizeFormatter.ONE_GB),
           expiryTime: current.expiryTime,
-          reset: Number(current.reset) || 0,
-          resetDay: Number(current.resetDay) || 0,
-          resetWeekday: Number(current.resetWeekday) || 0,
-          resetMax: Number(current.resetMax) || 0,
-          trafficReset: current.trafficReset || 'never',
-          trafficResetDay: Number(current.trafficResetDay) || 1,
+          ...clientSchedule(validated.data),
           limitIp: Number(current.limitIp) || 0,
           limitHwid: Number(current.limitHwid) || 0,
           group: current.group,
@@ -451,6 +442,7 @@ export default function ClientBulkAddModal({
               </Form.Item>
             )}
 
+            <ClientTrafficResetFields bulk />
             <Row gutter={16}>
               <ClientRenewalFields
                 active={open}
@@ -460,25 +452,6 @@ export default function ClientBulkAddModal({
                 setExpiry={(expiry) => methods.setValue('expiryTime', expiry)}
               />
             </Row>
-
-            <FormField name="trafficReset" label={t('pages.inbounds.periodicTrafficResetTitle')}>
-              <Select
-                options={TRAFFIC_RESETS.map((r) => ({
-                  value: r,
-                  label: t(`pages.inbounds.periodicTrafficReset.${r}`),
-                }))}
-              />
-            </FormField>
-
-            {trafficReset === 'monthly' && (
-              <FormField
-                name="trafficResetDay"
-                label={t('pages.inbounds.periodicTrafficResetDay')}
-                transform={{ output: (v) => Number(v) || 1 }}
-              >
-                <InputNumber min={1} max={31} />
-              </FormField>
-            )}
           </Form>
         </FormProvider>
       </Modal>

@@ -2626,6 +2626,10 @@ export const SCHEMAS: Record<string, unknown> = {
           }
         ]
       },
+      "keepTrafficOnRenew": {
+        "nullable": true,
+        "type": "boolean"
+      },
       "limitIp": {
         "description": "IP limit for this client",
         "type": "integer"
@@ -2641,6 +2645,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "publicKey": {
+        "type": "string"
+      },
+      "renewalTime": {
         "type": "string"
       },
       "reset": {
@@ -2711,6 +2718,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "maximum": 31,
         "minimum": 1,
         "type": "integer"
+      },
+      "trafficResetTime": {
+        "type": "string"
       },
       "updated_at": {
         "description": "Last update timestamp",
@@ -3015,6 +3025,10 @@ export const SCHEMAS: Record<string, unknown> = {
           }
         ]
       },
+      "keepTrafficOnRenew": {
+        "nullable": true,
+        "type": "boolean"
+      },
       "limitHwid": {
         "type": "integer"
       },
@@ -3031,6 +3045,9 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "publicKey": {
+        "type": "string"
+      },
+      "renewalTime": {
         "type": "string"
       },
       "reset": {
@@ -3068,6 +3085,9 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "trafficResetDay": {
         "type": "integer"
+      },
+      "trafficResetTime": {
+        "type": "string"
       },
       "updatedAt": {
         "format": "int64",
@@ -3185,6 +3205,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "format": "int64",
         "type": "integer"
       },
+      "renewalTime": {
+        "example": "12:30:15",
+        "type": "string"
+      },
       "reset": {
         "example": 0,
         "type": "integer"
@@ -3266,6 +3290,10 @@ export const SCHEMAS: Record<string, unknown> = {
         },
         "type": "array"
       },
+      "keepTrafficOnRenew": {
+        "nullable": true,
+        "type": "boolean"
+      },
       "limitHwid": {
         "example": 0,
         "type": "integer"
@@ -3273,6 +3301,9 @@ export const SCHEMAS: Record<string, unknown> = {
       "limitIp": {
         "example": 0,
         "type": "integer"
+      },
+      "renewalTime": {
+        "type": "string"
       },
       "reset": {
         "example": 0,

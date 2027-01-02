@@ -110,6 +110,17 @@ func validateClientResetMax(resetMax int) error {
 }
 
 func validateClientRenewal(client model.Client) error {
+	for _, clock := range []string{client.TrafficResetTime, client.RenewalTime} {
+		if clock != "" {
+			t, err := time.Parse(time.TimeOnly, clock)
+			if err != nil || t.Format(time.TimeOnly) != clock {
+				return common.NewError("client schedule requires HH:mm:ss", clock)
+			}
+		}
+	}
+	if client.TrafficReset == "hourly" && client.TrafficResetTime != "" && client.TrafficResetTime[:2] != "00" {
+		return common.NewError("hourly traffic reset requires 00:mm:ss")
+	}
 	if err := validateClientResetDay(client.ResetDay); err != nil {
 		return err
 	}
@@ -146,12 +157,15 @@ func normalizeClientTrafficReset(c *model.Client) {
 // ClientResetCycle is the slice of a client the reset job needs: enough to know
 // whether it is due, and whether its disable is the quota's doing or the operator's.
 type ClientResetCycle struct {
-	Email           string
-	TrafficResetDay int
-	Enable          bool
-	Total           int64
-	Up              int64
-	Down            int64
+	TrafficReset      string
+	Email             string
+	TrafficResetDay   int
+	TrafficResetTime  string
+	TrafficResetSince int64
+	Enable            bool
+	Total             int64
+	Up                int64
+	Down              int64
 	// Zone is that of the client's inbounds which another panel manages, and InboundResetAt the last reset of any.
 	Zone           string
 	InboundResetAt int64
@@ -163,7 +177,7 @@ func (c ClientResetCycle) Depleted() bool {
 	return c.Total > 0 && clampedTrafficAdd(c.Up, c.Down) >= c.Total
 }
 
-const clientResetCycleColumns = "c.email, c.traffic_reset_day, c.enable, COALESCE(ct.total, 0) AS total, COALESCE(ct.up, 0) AS up, COALESCE(ct.down, 0) AS down"
+const clientResetCycleColumns = "c.email, c.traffic_reset_day, c.traffic_reset_time, c.traffic_reset_since, c.enable, COALESCE(ct.total, 0) AS total, COALESCE(ct.up, 0) AS up, COALESCE(ct.down, 0) AS down"
 
 func clientResetCycles(tx *gorm.DB) *gorm.DB {
 	return tx.Table("clients c").
@@ -1454,6 +1468,9 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			}
 		}
 	}
+	if updated.TrafficResetTime == "" && existing.TrafficResetTime != "" {
+		updated.TrafficResetTime = "00:00:00"
+	}
 	normalizeClientTrafficReset(&updated)
 	updated.ClientHostRuleIds = model.NormalizeClientHostRuleIds(updated.ClientHostRuleIds)
 	if groupName := strings.TrimSpace(updated.Group); groupName != "" {
@@ -1696,32 +1713,36 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 					Updates(map[string]any{
 						"sub_id":             merged.SubID,
 						"replica_owner_guid": merged.ReplicaOwnerGuid, "replica_provenance": merged.ReplicaProvenance,
-						"uuid":                 merged.UUID,
-						"password":             merged.Password,
-						"auth":                 merged.Auth,
-						"secret":               merged.Secret,
-						"flow":                 merged.Flow,
-						"security":             merged.Security,
-						"client_host_rule_ids": model.EncodeClientHostRuleIds(merged.ClientHostRuleIds),
-						"wg_devices":           encodeWireguardDevices(merged.WireguardDevices),
-						"wg_device_limit":      merged.WgDeviceLimit,
-						"wg_private_key":       merged.PrivateKey,
-						"wg_public_key":        merged.PublicKey,
-						"wg_allowed_ips":       merged.AllowedIPs,
-						"wg_pre_shared_key":    merged.PreSharedKey,
-						"wg_keep_alive":        keepAliveLegacy,
-						"wg_keep_alive_range":  keepAliveRange,
-						"limit_ip":             merged.LimitIP,
-						"total_gb":             merged.TotalGB,
-						"expiry_time":          merged.ExpiryTime,
-						"tg_id":                merged.TgID,
-						"comment":              merged.Comment,
-						"reset":                merged.Reset,
-						"reset_day":            merged.ResetDay,
-						"reset_weekday":        merged.ResetWeekday,
-						"reset_max":            merged.ResetMax,
-						"traffic_reset":        merged.TrafficReset,
-						"traffic_reset_day":    merged.TrafficResetDay,
+						"uuid":                  merged.UUID,
+						"password":              merged.Password,
+						"auth":                  merged.Auth,
+						"secret":                merged.Secret,
+						"flow":                  merged.Flow,
+						"security":              merged.Security,
+						"client_host_rule_ids":  model.EncodeClientHostRuleIds(merged.ClientHostRuleIds),
+						"wg_devices":            encodeWireguardDevices(merged.WireguardDevices),
+						"wg_device_limit":       merged.WgDeviceLimit,
+						"wg_private_key":        merged.PrivateKey,
+						"wg_public_key":         merged.PublicKey,
+						"wg_allowed_ips":        merged.AllowedIPs,
+						"wg_pre_shared_key":     merged.PreSharedKey,
+						"wg_keep_alive":         keepAliveLegacy,
+						"wg_keep_alive_range":   keepAliveRange,
+						"limit_ip":              merged.LimitIP,
+						"total_gb":              merged.TotalGB,
+						"expiry_time":           merged.ExpiryTime,
+						"tg_id":                 merged.TgID,
+						"comment":               merged.Comment,
+						"reset":                 merged.Reset,
+						"reset_day":             merged.ResetDay,
+						"reset_weekday":         merged.ResetWeekday,
+						"reset_max":             merged.ResetMax,
+						"traffic_reset":         merged.TrafficReset,
+						"traffic_reset_day":     merged.TrafficResetDay,
+						"traffic_reset_time":    updated.TrafficResetTime,
+						"traffic_reset_since":   merged.TrafficResetSince,
+						"renewal_time":          updated.RenewalTime,
+						"keep_traffic_on_renew": merged.KeepTrafficOnRenew,
 					}).Error; err != nil {
 					return err
 				}
@@ -1781,7 +1802,11 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 	// applied here, where the editor always round-trips the field.
 	if err := database.GetDB().Model(&model.ClientRecord{}).
 		Where("id = ?", id).
-		UpdateColumn("ad_tag", updated.AdTag).Error; err != nil {
+		UpdateColumns(map[string]any{
+			"ad_tag":             updated.AdTag,
+			"renewal_time":       updated.RenewalTime,
+			"traffic_reset_time": updated.TrafficResetTime,
+		}).Error; err != nil {
 		return needRestart, err
 	}
 
@@ -2054,11 +2079,13 @@ func (s *ClientService) updateBatchedNonTunnel(
 			}
 		}
 		recCols := map[string]any{
-			"reverse":    reverseStr,
-			"group_name": strings.TrimSpace(updated.Group),
-			"ad_tag":     updated.AdTag,
-			"enable":     updated.Enable,
-			"updated_at": nowMs,
+			"reverse":            reverseStr,
+			"group_name":         strings.TrimSpace(updated.Group),
+			"ad_tag":             updated.AdTag,
+			"renewal_time":       updated.RenewalTime,
+			"traffic_reset_time": updated.TrafficResetTime,
+			"enable":             updated.Enable,
+			"updated_at":         nowMs,
 		}
 		if updated.ForwardedPorts != nil {
 			recCols["wg_forwarded_ports"] = updated.ForwardedPortsSpec()

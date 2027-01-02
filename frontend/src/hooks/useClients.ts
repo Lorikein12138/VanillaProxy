@@ -38,6 +38,7 @@ import {
 import { defaultSettingsQuery, publicHostOf } from '@/api/queries/defaultSettings';
 import { TRAFFIC_POLL_INTERVAL_S } from '@/lib/traffic/poll-interval';
 import { ExternalLinksAppendSchema, type ExternalLinkInput } from '@/schemas/external-link';
+import { clientSchedule } from '@/schemas/primitives/client-schedule';
 
 // One row sent to POST /clients/:email/externalLinks.
 export type { ExternalLinkInput } from '@/schemas/external-link';
@@ -740,12 +741,7 @@ export function useClients(options: UseClientsOptions = {}) {
         limitIp: base.limitIp || 0,
         limitHwid: base.limitHwid || 0,
         tgId: Number(base.tgId) || 0,
-        reset: Number(base.reset) || 0,
-        resetDay: Number(base.resetDay) || 0,
-        resetWeekday: Number(base.resetWeekday) || 0,
-        resetMax: Number(base.resetMax) || 0,
-        trafficReset: base.trafficReset || 'never',
-        trafficResetDay: Number(base.trafficResetDay) || 1,
+        ...clientSchedule(base),
         group: base.group || '',
         comment: base.comment || '',
         enable: !!enable,

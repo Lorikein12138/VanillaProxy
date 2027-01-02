@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { InboundClientScheduleSchema } from '@/schemas/primitives/client-schedule';
 
 // MASQUE clients log in with email and password over Basic auth; the panel stores
 // `password` and the backend hands it to xray-core as `pass`.
@@ -15,7 +16,7 @@ export const MasqueClientSchema = z.object({
     .default(0),
   subId: z.string().default(''),
   comment: z.string().default(''),
-  reset: z.number().int().min(0).default(0),
+  ...InboundClientScheduleSchema.shape,
   created_at: z.number().int().optional(),
   updated_at: z.number().int().optional(),
 });

@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  ClientScheduleFormSchema,
+  ClientScheduleSchema,
+} from '@/schemas/primitives/client-schedule';
 import { OptionalClientKeepAliveSchema } from '@/schemas/primitives/keepalive';
 
 const nullableStringArray = z
@@ -42,12 +46,7 @@ export const ClientRecordSchema = z
     group: z.string().optional(),
     comment: z.string().optional(),
     enable: z.boolean().optional(),
-    reset: z.number().optional(),
-    resetDay: z.number().optional(),
-    resetWeekday: z.number().optional(),
-    resetMax: z.number().optional(),
-    trafficReset: z.string().optional(),
-    trafficResetDay: z.number().optional(),
+    ...ClientScheduleSchema.shape,
     inboundIds: nullableNumberArray.optional(),
     traffic: ClientTrafficSchema.nullable().optional(),
     reverse: z.object({ tag: z.string().optional() }).loose().nullable().optional(),
@@ -351,12 +350,7 @@ export const ClientFormSchema = z.object({
   totalGB: z.number().min(0),
   delayedStart: z.boolean(),
   delayedDays: z.number().min(0),
-  reset: z.number().int().min(0),
-  resetDay: z.number().int().min(0).max(31),
-  resetWeekday: z.number().int().min(0).max(7),
-  resetMax: z.number().int().min(0),
-  trafficReset: z.enum(['never', 'hourly', 'daily', 'weekly', 'monthly']),
-  trafficResetDay: z.number().int().min(1).max(31),
+  ...ClientScheduleFormSchema.shape,
   limitIp: z.number().int().min(0),
   limitHwid: z.number().int().min(0),
   tgId: z.number().int().min(0),
@@ -416,12 +410,7 @@ export const ClientBulkAddFormSchema = z.object({
   limitHwid: z.number().int().min(0),
   totalGB: z.number().min(0),
   expiryTime: z.number(),
-  reset: z.number().int().min(0),
-  resetDay: z.number().int().min(0).max(31),
-  resetWeekday: z.number().int().min(0).max(7),
-  resetMax: z.number().int().min(0),
-  trafficReset: z.enum(['never', 'hourly', 'daily', 'weekly', 'monthly']).optional(),
-  trafficResetDay: z.number().int().min(1).max(31).optional(),
+  ...ClientScheduleFormSchema.shape,
   inboundIds: z.array(z.number()).min(1, 'pages.clients.selectInbound'),
 });
 

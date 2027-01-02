@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { InboundClientScheduleSchema } from '@/schemas/primitives/client-schedule';
 
 // mtg's [domain-fronting] section: where the sidecar forwards non-Telegram
 // traffic (e.g. an NGINX fake site). All optional — omitted keys fall back to
@@ -33,7 +34,7 @@ export const MtprotoClientSchema = z.object({
     .default(0),
   subId: z.string().default(''),
   comment: z.string().default(''),
-  reset: z.number().int().min(0).default(0),
+  ...InboundClientScheduleSchema.shape,
   created_at: z.number().int().optional(),
   updated_at: z.number().int().optional(),
 });
