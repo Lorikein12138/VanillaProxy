@@ -103,7 +103,7 @@ func applyClientRecordMerge(row *model.ClientRecord, incoming *model.ClientRecor
 	// Do not interpret a clock chosen after its wall time as a missed reset.
 	if (incoming.TrafficReset != "" && incoming.TrafficReset != row.TrafficReset) ||
 		(incoming.TrafficResetDay > 0 && incoming.TrafficResetDay != row.TrafficResetDay) ||
-		(incoming.TrafficResetTime != "" && incoming.TrafficResetTime != row.TrafficResetTime && !(incoming.TrafficResetTime == "00:00:00" && row.TrafficResetTime == "")) {
+		(incoming.TrafficResetTime != "" && incoming.TrafficResetTime != row.TrafficResetTime && (incoming.TrafficResetTime != "00:00:00" || row.TrafficResetTime != "")) {
 		row.TrafficResetSince = time.Now().UnixMilli()
 	}
 	if incoming.TrafficReset != "" {

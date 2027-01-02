@@ -100,6 +100,7 @@ func TestRenewalClockPreviewAndExecution(t *testing.T) {
 		}
 	}
 }
+
 func TestClientClocksRequireSeconds(t *testing.T) {
 	for _, bad := range []string{"24:00:00", "01:01", "1:01:01", "03:60:15", "13:15:35.01"} {
 		if validateClientRenewal(model.Client{RenewalTime: bad}) == nil || validateClientRenewal(model.Client{TrafficResetTime: bad}) == nil {
