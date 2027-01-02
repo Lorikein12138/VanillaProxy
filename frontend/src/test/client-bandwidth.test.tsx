@@ -218,6 +218,37 @@ describe('client bandwidth policy', () => {
     ]);
   });
 
+  it.each([
+    { ids: [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1], nodes: [1, 2, 3, 4, 5, 6] },
+    { ids: [7, 8, 9, 10, 3, 4], nodes: [5, 2, 3] },
+  ])('ranks exits by direct inbounds with relay fallback: $nodes', ({ ids, nodes }) => {
+    // The first two pairs are forwarded to the same exits as groups 6 and 7.
+    const inbounds = [4, 5, 1, 2, 3, 4, 5, 6].flatMap((node, index) =>
+      ['vless', 'hysteria'].map((protocol, offset) => ({
+        id: index * 2 + offset + 1,
+        protocol,
+        subSortIndex: index + 1,
+        bandwidthNodeKey: `node:${node}`,
+        shareAddrStrategy: index < 2 ? 'custom' : 'node',
+        shareAddr: index < 2 ? 'relay.example.test' : '',
+      })),
+    );
+    renderWithProviders(
+      <ClientBandwidthFields
+        policy={policy}
+        inbounds={inbounds}
+        inboundIds={ids}
+        loading={false}
+        disabled={false}
+        onRetry={vi.fn()}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole('spinbutton').map((field) => field.id.split('-').at(-1))).toEqual(
+      nodes.map((id) => `node:${id}`),
+    );
+  });
+
   it('filters by address, name and positive cap without dropping hidden edits on save', async () => {
     const saved = { ...policy, nodeBitsPerSecond: { 'node:32': 0, 'node:36': 1_500_000 } };
     vi.spyOn(HttpUtil, 'get').mockImplementation(async (path) =>
